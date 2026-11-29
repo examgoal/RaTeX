@@ -11,7 +11,7 @@
 > Use `RaTeXLayoutOptions.mathJax(…)` on either platform to get MathJax behavior.
 
 
-[简体中文](README.zh-CN.md) | **English**
+[简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | **English**
 
 **KaTeX-compatible math rendering engine in pure Rust — no JavaScript, no WebView, no DOM.**
 
@@ -305,6 +305,18 @@ See [`platforms/web/README.md`](platforms/web/README.md) for the full setup.
 | Compose Multiplatform | [`RaTeX-CMP`](https://github.com/darriousliu/RaTeX-CMP) |
 | Web | [`platforms/web/README.md`](platforms/web/README.md) |
 
+### Building without mhchem
+
+mhchem support is the default-on `mhchem` cargo feature of `ratex-parser`. Every crate that depends on the parser (`ratex-layout`, `ratex-render`, `ratex-svg`, `ratex-pdf`, `ratex-ffi`, `ratex-wasm`, `ratex-gtk4`) forwards a `mhchem` feature of its own, so disable default features on each RaTeX crate you depend on directly:
+
+```toml
+[dependencies]
+ratex-parser = { version = "0.1", default-features = false }
+ratex-layout = { version = "0.1", default-features = false }
+```
+
+Without it, `\ce`, `\pu` and `\tripledash` are undefined control sequences, as in KaTeX without its mhchem extension, and the mhchem tables and the `regex` / `fancy-regex` dependencies are left out of the build (a stripped release binary that parses and lays out one formula drops from 2.8 MB to 1.2 MB on aarch64 macOS).
+
 ### Run tests
 
 ```bash
@@ -318,7 +330,7 @@ cargo test --all
 RaTeX follows KaTeX-style layout for numbered display environments.
 
 - **Auto-numbering** applies to non-starred `equation`, `align`, `alignat`, and `gather`: each logical row gets a sequential tag such as `(1)`, `(2)`, … . Starred forms (`equation*`, `align*`, …) and inner environments **`aligned`**, **`alignedat`**, **`split`**, and **`gathered`** do **not** auto-number (same idea as LaTeX: only the outer display is numbered).
-- **`\tag{...}`** / **`\tag*{...}`** at the **end** of a row replace the auto number for that row (amsmath-style). Empty `\tag{}` suppresses the number for that row.
+- **`\tag{...}`** / **`\tag*{...}`** at the **end** of a row replace the auto number for that row (amsmath-style). Empty `\tag{}` suppresses the number for that row. As in KaTeX, the label is text (`\tag{...}` is `\text{(...)}`); write math in it as `$...$`.
 - **`\nonumber`** and **`\notag`** at the **end** of a row suppress the number for that row when auto-numbering is active. They cannot be combined with `\tag` on the same row.
 - **`\notag`** is implemented as an alias of **`\nonumber`** (same as above).
 

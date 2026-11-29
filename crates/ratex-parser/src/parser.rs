@@ -7,7 +7,7 @@ use crate::error::{ParseError, ParseResult};
 use crate::functions::{self, ArgType, FunctionContext, FUNCTIONS};
 use crate::macro_expander::{MacroExpander, IMPLICIT_COMMANDS};
 use crate::parse_node::{AtomFamily, Mode, ParseNode};
-use crate::stack_safety::{validate_parse_nodes_depth, DepthBudget, MAX_INPUT_DEPTH};
+use crate::stack_safety::{validate_parse_nodes, DepthBudget, MAX_INPUT_DEPTH};
 
 /// End-of-expression tokens.
 static END_OF_EXPRESSION: &[&str] = &["}", "\\endgroup", "\\end", "\\right", "&"];
@@ -74,10 +74,15 @@ impl<'a> Parser<'a> {
 
     /// Return the current lookahead token (fetching from gullet if needed).
     pub fn fetch(&mut self) -> ParseResult<Token> {
+        self.fetch_ref().cloned()
+    }
+
+    /// Borrow the lookahead token instead of cloning it.
+    fn fetch_ref(&mut self) -> ParseResult<&Token> {
         if self.next_token.is_none() {
             self.next_token = Some(self.gullet.expand_next_token()?);
         }
-        Ok(self.next_token.clone().unwrap())
+        Ok(self.next_token.as_ref().unwrap())
     }
 
     /// Discard the current lookahead token.
@@ -87,11 +92,11 @@ impl<'a> Parser<'a> {
 
     /// Expect the next token to have the given text, consuming it.
     pub fn expect(&mut self, text: &str, do_consume: bool) -> ParseResult<()> {
-        let tok = self.fetch()?;
+        let tok = self.fetch_ref()?;
         if tok.text != text {
             return Err(ParseError::new(
                 format!("Expected '{}', got '{}'", text, tok.text),
-                Some(&tok),
+                Some(tok),
             ));
         }
         if do_consume {
@@ -103,7 +108,7 @@ impl<'a> Parser<'a> {
     /// Consume spaces in math mode.
     pub fn consume_spaces(&mut self) -> ParseResult<()> {
         loop {
-            let tok = self.fetch()?;
+            let tok = self.fetch_ref()?;
             if tok.text == " " {
                 self.consume();
             } else {
@@ -138,8 +143,7 @@ impl<'a> Parser<'a> {
                 let eof_result = self.expect("EOF", true);
                 self.gullet.end_group();
                 eof_result?;
-                validate_parse_nodes_depth(&parse, MAX_INPUT_DEPTH)
-                    .map_err(|_| ParseError::recursion_limit_exceeded())?;
+                validate_parse_nodes(&parse, MAX_INPUT_DEPTH)?;
                 Ok(parse)
             }
             Err(e) => {
@@ -177,7 +181,7 @@ impl<'a> Parser<'a> {
                 self.consume_spaces()?;
             }
 
-            let lex = self.fetch()?;
+            let lex = self.fetch_ref()?;
 
             if END_OF_EXPRESSION.contains(&lex.text.as_str()) {
                 break;
@@ -353,11 +357,13 @@ impl<'a> Parser<'a> {
         let mut subscript: Option<ParseNode> = None;
 
         let mut limits_peeked = false;
+        let mathjax = self.compat.is_mathjax();
         loop {
             self.consume_spaces()?;
-            let lex = self.fetch()?;
+            let lex = self.fetch_ref()?;
 
-            if self.compat.is_mathjax() && !limits_peeked && (lex.text == "^" || lex.text == "_") {
+            if mathjax && !limits_peeked && (lex.text == "^" || lex.text == "_") {
+                let lex = lex.clone();
                 // MathJax applies a \limits written right after the script
                 // marker to the base: `\int_\limits0^1` is `\int\limits_0^1`.
                 self.consume();
@@ -390,17 +396,17 @@ impl<'a> Parser<'a> {
                 }
             } else if lex.text == "^" {
                 if superscript.is_some() {
-                    return Err(ParseError::new("Double superscript", Some(&lex)));
+                    return Err(ParseError::new("Double superscript", Some(lex)));
                 }
                 superscript = Some(self.handle_sup_subscript("superscript")?);
             } else if lex.text == "_" {
                 if subscript.is_some() {
-                    return Err(ParseError::new("Double subscript", Some(&lex)));
+                    return Err(ParseError::new("Double subscript", Some(lex)));
                 }
                 subscript = Some(self.handle_sup_subscript("subscript")?);
             } else if lex.text == "'" {
                 if superscript.is_some() {
-                    return Err(ParseError::new("Double superscript", Some(&lex)));
+                    return Err(ParseError::new("Double superscript", Some(lex)));
                 }
                 let prime = ParseNode::TextOrd {
                     mode: self.mode,
@@ -409,11 +415,11 @@ impl<'a> Parser<'a> {
                 };
                 let mut primes = vec![prime.clone()];
                 self.consume();
-                while self.fetch()?.text == "'" {
+                while self.fetch_ref()?.text == "'" {
                     primes.push(prime.clone());
                     self.consume();
                 }
-                if self.fetch()?.text == "^" {
+                if self.fetch_ref()?.text == "^" {
                     primes.push(self.handle_sup_subscript("superscript")?);
                 }
                 superscript = Some(ParseNode::OrdGroup {
@@ -429,16 +435,16 @@ impl<'a> Parser<'a> {
                 .and_then(crate::unicode_sup_sub::unicode_sub_sup)
             {
                 if is_sub && subscript.is_some() {
-                    return Err(ParseError::new("Double subscript", Some(&lex)));
+                    return Err(ParseError::new("Double subscript", Some(lex)));
                 }
                 if !is_sub && superscript.is_some() {
-                    return Err(ParseError::new("Double superscript", Some(&lex)));
+                    return Err(ParseError::new("Double superscript", Some(lex)));
                 }
                 // Collect consecutive Unicode sup/sub chars of the same kind
                 let mut subsup_tokens = vec![Token::new(mapped, 0, 0)];
                 self.consume();
                 loop {
-                    let tok = self.fetch()?;
+                    let tok = self.fetch_ref()?;
                     match tok
                         .text
                         .chars()
@@ -591,7 +597,7 @@ impl<'a> Parser<'a> {
             }
 
             self.gullet.begin_group();
-            let result = (|| {
+            let result: ParseResult<_> = (|| {
                 let expression = if depth_already_counted {
                     self.parse_expression_impl(false, Some(group_end))?
                 } else {
@@ -645,14 +651,13 @@ impl<'a> Parser<'a> {
         break_on_token_text: Option<&str>,
         name: Option<&str>,
     ) -> ParseResult<Option<ParseNode>> {
-        let token = self.fetch()?;
-        let func = token.text.clone();
-
-        let func_data = match FUNCTIONS.get(func.as_str()) {
+        let func_data = match FUNCTIONS.get(self.fetch_ref()?.text.as_str()) {
             Some(f) => f,
             None => return Ok(None),
         };
 
+        let token = self.fetch()?;
+        let func = token.text.clone();
         self.consume();
 
         if let Some(n) = name {
@@ -956,7 +961,7 @@ impl<'a> Parser<'a> {
 
         let mut s = String::new();
         loop {
-            let next = self.fetch()?;
+            let next = self.fetch_ref()?;
             if next.text == "EOF" {
                 break;
             }
@@ -981,13 +986,13 @@ impl<'a> Parser<'a> {
         let mut s = String::new();
 
         loop {
-            let next = self.fetch()?;
+            let next = self.fetch_ref()?;
             if next.text == "EOF" {
                 break;
             }
             let candidate = format!("{}{}", s, next.text);
             if regex.is_match(&candidate) {
-                last_token = next;
+                last_token = next.clone();
                 s = candidate;
                 self.consume();
             } else {
@@ -1023,7 +1028,7 @@ impl<'a> Parser<'a> {
         }
 
         self.gullet.begin_group();
-        let result = (|| {
+        let result: ParseResult<_> = (|| {
             let expression = self.parse_expression(false, Some("EOF"))?;
             self.expect("EOF", true)?;
             Ok(expression)
@@ -1444,6 +1449,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "mhchem")]
     fn test_parse_strips_outer_dollar_inline_math() {
         let inner = r"C_p[\ce{H2O(l)}] = \pu{75.3 J // mol K}";
         let wrapped = format!("${inner}$");

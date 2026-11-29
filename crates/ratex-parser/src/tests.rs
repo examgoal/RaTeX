@@ -911,6 +911,84 @@ mod environments {
     }
 
     #[test]
+    fn tag_argument_is_parsed_in_text_mode() {
+        // KaTeX defines `\tag{...}` as `\text{(...)}`: the label is upright text,
+        // math needs `$...$`, and math-only syntax is rejected.
+        for (source, star) in [("\\tag{A}", false), ("\\tag*{A}", true)] {
+            let ast = parse(source).unwrap();
+            let Some(ParseNode::Tag { tag, .. }) = ast.first() else {
+                panic!("Expected Tag node for {source}");
+            };
+            let inner = if star {
+                &tag[..]
+            } else {
+                &tag[1..tag.len() - 1]
+            };
+            assert!(
+                matches!(inner, [ParseNode::TextOrd { mode: crate::Mode::Text, text, .. }] if text == "A"),
+                "{source}: {inner:?}"
+            );
+        }
+        assert!(parse("\\tag{$x$}").is_ok());
+        assert!(parse("\\tag{x^2}").is_err());
+    }
+
+    #[test]
+    fn tag_macro_arguments_expand_completely_in_text_mode() {
+        for (argument, star) in [
+            (r"\tag\mytag", false),
+            (r"\tag{\mytag}", false),
+            (r"\tag*\mytag", true),
+            (r"\tag*{\mytag}", true),
+            (r"\tag * \mytag", true),
+        ] {
+            let source = format!(
+                r"\gdef\mytag{{\TextOrMath{{AB}}{{\alpha}}}}{argument}\TextOrMath{{\alpha}}{{x}}"
+            );
+            let ast = parse(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
+            let [ParseNode::Tag { tag, .. }, ParseNode::MathOrd { mode, text, .. }] =
+                ast.as_slice()
+            else {
+                panic!("Expected a tag followed by math, got {ast:?}");
+            };
+            assert_eq!(*mode, crate::Mode::Math);
+            assert_eq!(text, "x");
+            let inner = if star {
+                &tag[..]
+            } else {
+                &tag[1..tag.len() - 1]
+            };
+            assert!(
+                matches!(inner, [
+                    ParseNode::TextOrd { mode: crate::Mode::Text, text: a, .. },
+                    ParseNode::TextOrd { mode: crate::Mode::Text, text: b, .. },
+                ] if a == "A" && b == "B"),
+                "{source}: {inner:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tag_star_detection_does_not_expand_the_argument() {
+        let ast = parse(r"\gdef\mytag{*A}\tag\mytag").unwrap();
+        let [ParseNode::Tag { tag, .. }] = ast.as_slice() else {
+            panic!("Expected one tag, got {ast:?}");
+        };
+        let text: String = tag.iter().filter_map(ParseNode::symbol_text).collect();
+        assert_eq!(text, "(*A)");
+    }
+
+    #[test]
+    fn tag_argument_errors_restore_both_parser_and_expander_modes() {
+        for source in [r"\tag{x^2}", r"\tag{$x}", r"\tag*{\unknown}"] {
+            let mut parser = crate::Parser::new(source);
+            assert!(parser.parse().is_err(), "{source}");
+            assert_eq!(parser.mode, crate::Mode::Math, "{source}");
+            assert_eq!(parser.gullet.mode, crate::Mode::Math, "{source}");
+        }
+    }
+
+    #[test]
     fn align_with_tag_strips_tag_and_sets_array_tags() {
         use crate::parse_node::ArrayTag;
         let ast = parse("\\begin{aligned} x &= 1 \\tag{1} \\\\ y &= 2 \\end{aligned}").unwrap();
@@ -932,6 +1010,32 @@ mod environments {
             assert!(matches!(&tags[1], ArrayTag::Auto(false)));
         } else {
             panic!("Expected Array node");
+        }
+    }
+
+    #[test]
+    fn auto_equation_number_has_one_node_per_digit() {
+        use crate::parse_node::ArrayTag;
+        use crate::parser::Parser;
+        // A single symbol node is laid out as one glyph, so a multi-digit
+        // number must be split into one node per digit to draw `(10)`.
+        for (counter, expected) in [(0, "(1)"), (9, "(10)"), (99, "(100)"), (122, "(123)")] {
+            let mut parser = Parser::new("\\begin{equation}Z\\end{equation}");
+            parser.equation_counter = counter;
+            let ast = parser.parse().unwrap();
+            let Some(ParseNode::Array {
+                tags: Some(tags), ..
+            }) = ast.first()
+            else {
+                panic!("Expected Array node with tags");
+            };
+            let ArrayTag::Explicit(nodes) = &tags[0] else {
+                panic!("Expected an auto-numbered tag");
+            };
+            let texts: Vec<&str> = nodes.iter().filter_map(|n| n.symbol_text()).collect();
+            let expected: Vec<String> = expected.chars().map(String::from).collect();
+            assert_eq!(texts, expected);
+            assert_eq!(nodes.len(), expected.len());
         }
     }
 
@@ -1150,6 +1254,33 @@ mod environments {
     }
 
     #[test]
+    fn prooftree_json_round_trip() {
+        // `rootAtTop` is left out of the JSON when false, so it must read back
+        // as false rather than fail as a missing field. Axioms are never root
+        // at top, so even a `\rootAtTop` tree carries branches without the key.
+        for (input, root_at_top) in [
+            (
+                "\\begin{prooftree}\\AxiomC{P}\\UIC{Q}\\end{prooftree}",
+                false,
+            ),
+            (
+                "\\begin{prooftree}\\AxiomC{P}\\rootAtTop\\UIC{Q}\\end{prooftree}",
+                true,
+            ),
+        ] {
+            let json = serde_json::to_value(parse(input).unwrap()).unwrap();
+            assert_eq!(json[0]["tree"].get("rootAtTop").is_some(), root_at_top);
+            let ast: Vec<ParseNode> = serde_json::from_value(json.clone()).unwrap();
+            let ParseNode::ProofTree { tree, .. } = &ast[0] else {
+                panic!("Expected ProofTree node");
+            };
+            assert_eq!(tree.root_at_top, root_at_top);
+            assert!(!tree.premises[0].root_at_top);
+            assert_eq!(serde_json::to_value(&ast).unwrap(), json);
+        }
+    }
+
+    #[test]
     fn prooftree_orphan_label_errors() {
         let result = parse("\\begin{prooftree}\\AxiomC{P}\\LeftLabel{L}\\end{prooftree}");
         assert!(
@@ -1324,12 +1455,17 @@ mod recursion_limit {
         format!("{}x{}", "{".repeat(depth), "}".repeat(depth))
     }
 
+    #[cfg(feature = "mhchem")]
     fn nested_ce(depth: usize) -> String {
         format!("{}H{}", r"\ce{".repeat(depth), "}".repeat(depth))
     }
 
     fn nested_tag(depth: usize) -> String {
         format!("{}{{x}}", r"\tag".repeat(depth))
+    }
+
+    fn tag_with_braced_body(depth: usize) -> String {
+        format!(r"\tag{{{}}}", braced_body(depth))
     }
 
     fn unbraced_sqrt(depth: usize) -> String {
@@ -1379,6 +1515,7 @@ mod recursion_limit {
         )
     }
 
+    #[cfg(feature = "mhchem")]
     fn macro_expanded_nested_ce(enclosing_depth: usize, ce_depth: usize) -> String {
         format!(
             r"\def\foo{{{}}}{}{}{}",
@@ -1425,15 +1562,27 @@ mod recursion_limit {
     fn unbraced_structural_arguments_are_bounded() {
         assert!(parse(&unbraced_sqrt(4_200)).is_err());
 
-        assert!(parse(&nested_tag(32)).is_ok());
-        assert_recursion_limit_err(&nested_tag(33));
-        assert_recursion_limit_err(&nested_tag(4_200));
+        // A `\tag` argument is text, where `\tag` is not allowed (as in KaTeX),
+        // so a `\tag\tag...` chain stops at its second link without recursing.
+        assert!(parse(&nested_tag(2)).is_err());
+        assert!(parse(&nested_tag(4_200)).is_err());
+        assert!(parse(&tag_with_braced_body(31)).is_ok());
+        assert_recursion_limit_err(&tag_with_braced_body(32));
+        assert_recursion_limit_err(&tag_with_braced_body(300));
     }
 
     #[test]
     fn unbraced_delimiter_function_chains_fail_without_recursing() {
         assert!(parse(&unbraced_delimiter_chain(r"\bigl", 4_200)).is_err());
         assert!(parse(&unbraced_delimiter_chain(r"\left", 4_200)).is_err());
+    }
+
+    #[test]
+    fn tag_macro_arguments_share_the_structural_depth_budget() {
+        let source = |depth| format!(r"\gdef\mytag{{{}}}\tag\mytag", braced_body(depth));
+        assert!(parse(&source(31)).is_ok());
+        assert_recursion_limit_err(&source(32));
+        assert_recursion_limit_err(&source(300));
     }
 
     #[test]
@@ -1456,12 +1605,14 @@ mod recursion_limit {
     }
 
     #[test]
+    #[cfg(feature = "mhchem")]
     fn mhchem_depth_matches_the_public_boundary() {
         assert!(parse(&nested_ce(31)).is_ok());
         assert_recursion_limit_err(&nested_ce(32));
     }
 
     #[test]
+    #[cfg(feature = "mhchem")]
     fn mhchem_depth_accounts_for_macro_expanded_enclosing_groups() {
         assert!(parse(&macro_expanded_nested_ce(10, 10)).is_ok());
         assert_recursion_limit_err(&macro_expanded_nested_ce(20, 20));
@@ -1485,5 +1636,40 @@ mod recursion_limit {
         assert!(parse(&format!(r"\url{{{deep_body}}}")).is_ok());
         assert!(parse(&format!(r"\href{{{deep_body}}}{{x}}")).is_ok());
         assert!(parse(&format!(r"\htmlStyle{{{deep_body}}}{{x}}")).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod mhchem_feature {
+    use crate::parser::parse;
+
+    const MHCHEM_INPUTS: [(&str, &str); 3] = [
+        (r"\ce{H2O}", r"\ce"),
+        (r"\pu{123 kJ//mol}", r"\pu"),
+        (r"\tripledash", r"\tripledash"),
+    ];
+
+    /// The default `mhchem` feature defines the extension's commands.
+    #[test]
+    #[cfg(feature = "mhchem")]
+    fn mhchem_commands_are_defined() {
+        for (input, _) in MHCHEM_INPUTS {
+            assert!(parse(input).is_ok(), "{input}");
+        }
+    }
+
+    /// Without `mhchem` the extension's commands are ordinary undefined control
+    /// sequences, as in KaTeX without `contrib/mhchem`.
+    #[test]
+    #[cfg(not(feature = "mhchem"))]
+    fn mhchem_commands_are_undefined_without_the_feature() {
+        for (input, name) in MHCHEM_INPUTS {
+            let err = parse(input).unwrap_err();
+            assert_eq!(
+                err.message,
+                format!("Undefined control sequence: {name}"),
+                "{input}"
+            );
+        }
     }
 }

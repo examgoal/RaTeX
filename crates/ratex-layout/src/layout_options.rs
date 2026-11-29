@@ -5,6 +5,14 @@ use ratex_types::Compat;
 use ratex_types::TextMeasurer;
 use std::rc::Rc;
 
+/// Metrics of a glyph the KaTeX fonts lack, in em, as the host's fallback font draws it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FallbackGlyphMetrics {
+    pub width: f64,
+    pub height: f64,
+    pub depth: f64,
+}
+
 /// Layout options passed through the layout tree.
 #[derive(Debug, Clone)]
 pub struct LayoutOptions {

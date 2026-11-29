@@ -1,6 +1,6 @@
 # RaTeX
 
-**简体中文** | [English](README.md)
+**简体中文** | [繁體中文](README.zh-TW.md) | [English](README.md)
 
 **纯 Rust 实现的 KaTeX 兼容数学渲染引擎 — 无 JavaScript、无 WebView、无 DOM。**
 
@@ -292,6 +292,18 @@ npm install ratex-wasm
 | Compose Multiplatform | [`RaTeX-CMP`](https://github.com/darriousliu/RaTeX-CMP) |
 | Web | [`platforms/web/README.md`](platforms/web/README.md) |
 
+### 不含 mhchem 的构建
+
+mhchem 支持是 `ratex-parser` 默认开启的 cargo feature `mhchem`。所有依赖解析器的 crate（`ratex-layout`、`ratex-render`、`ratex-svg`、`ratex-pdf`、`ratex-ffi`、`ratex-wasm`、`ratex-gtk4`）都转发同名的 `mhchem` feature，因此需要对直接依赖的每个 RaTeX crate 关闭默认 feature：
+
+```toml
+[dependencies]
+ratex-parser = { version = "0.1", default-features = false }
+ratex-layout = { version = "0.1", default-features = false }
+```
+
+关闭后，`\ce`、`\pu` 和 `\tripledash` 是未定义的控制序列（与未加载 mhchem 扩展的 KaTeX 一致），mhchem 数据表以及 `regex` / `fancy-regex` 依赖不会被编译进来（在 aarch64 macOS 上，一个解析并排版单个公式的 strip 后 release 二进制从 2.8 MB 降到 1.2 MB）。
+
 ### 运行测试
 
 ```bash
@@ -305,7 +317,7 @@ cargo test --all
 RaTeX 对有编号的显示环境与 KaTeX 式版面一致。
 
 - **自动编号**：不带星号的 `equation`、`align`、`alignat`、`gather` 会对每一行（逻辑行）依次生成 `(1)`、`(2)`、…… 。带星号的环境（`equation*`、`align*` 等）以及 **`aligned`**、**`alignedat`**、 **`split`**、**`gathered`** 等内层环境**不**参与自动编号（与 LaTeX 思路一致：仅外层显示环境编号）。
-- **`\tag{...}`** / **`\tag*{...}`** 写在**行末**时，用显式标签替换该行自动编号。空的 `\tag{}` 会抑制该行编号。
+- **`\tag{...}`** / **`\tag*{...}`** 写在**行末**时，用显式标签替换该行自动编号。空的 `\tag{}` 会抑制该行编号。与 KaTeX 一致，标签按文本解析（`\tag{...}` 即 `\text{(...)}`），其中的数学内容需写作 `$...$`。
 - 在启用自动编号时，行末的 **`\nonumber`** 与 **`\notag`** 会**去掉该行编号**；同一行不能同时使用 `\tag` 与 `\nonumber` / `\notag`。
 - **`\notag`** 与 **`\nonumber`** 等价（行为同上）。
 
