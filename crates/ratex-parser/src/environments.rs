@@ -226,10 +226,20 @@ pub fn parse_array(
     let mut row_tags: Vec<ArrayTag> = Vec::new();
     let mut row_gaps: Vec<Option<Measurement>> = Vec::new();
     let mut hlines_before_row: Vec<Vec<bool>> = Vec::new();
+    let mathjax = parser.compat.is_mathjax();
+    // MathJax numbers equations only when its `tags` option is set
+    let auto_number = config.auto_number && !mathjax;
 
     hlines_before_row.push(get_hlines(parser)?);
 
     loop {
+        if mathjax {
+            // a rule may open any cell of the row: `a & \hline b`
+            let rules = get_hlines(parser)?;
+            if let Some(row_rules) = hlines_before_row.last_mut() {
+                row_rules.extend(rules);
+            }
+        }
         let break_token = if config.single_row { "\\end" } else { "\\\\" };
         let cell_body = parser.parse_expression(false, Some(break_token))?;
         parser.gullet.end_group();
@@ -284,7 +294,7 @@ pub fn parse_array(
                 false
             };
 
-            let row_tag = extract_trailing_tag_from_last_cell(&mut row, config.auto_number)?;
+            let row_tag = extract_trailing_tag_from_last_cell(&mut row, auto_number)?;
             row_tags.push(row_tag);
             body.push(row);
 
@@ -313,7 +323,7 @@ pub fn parse_array(
             });
             row_gaps.push(gap);
 
-            let row_tag = extract_trailing_tag_from_last_cell(&mut row, config.auto_number)?;
+            let row_tag = extract_trailing_tag_from_last_cell(&mut row, auto_number)?;
             row_tags.push(row_tag);
             body.push(row);
             hlines_before_row.push(get_hlines(parser)?);
@@ -330,7 +340,7 @@ pub fn parse_array(
     parser.gullet.end_group();
 
     // Post-process row tags for auto-numbering
-    let tags = if config.auto_number {
+    let tags = if auto_number {
         let mut processed: Vec<ArrayTag> = Vec::with_capacity(row_tags.len());
         let mut any_visible = false;
         for raw_tag in &row_tags {
@@ -452,11 +462,17 @@ fn register_array(map: &mut HashMap<&'static str, EnvSpec>) {
             colalign
         };
 
+        let mathjax = ctx.parser.compat.is_mathjax();
         let mut cols = Vec::new();
         for nde in &colalign {
-            let ca = nde
-                .symbol_text()
-                .ok_or_else(|| ParseError::msg("Expected column alignment character"))?;
+            let ca = match nde.symbol_text() {
+                // paragraph columns are left-aligned; their width is skipped below
+                Some("p" | "m" | "b") if mathjax => "l",
+                Some(ca) => ca,
+                // MathJax skips what goes with a column: `@{}`, `>{…}`, `p{2cm}`
+                None if mathjax => continue,
+                None => return Err(ParseError::msg("Expected column alignment character")),
+            };
             match ca {
                 "l" | "c" | "r" => cols.push(AlignSpec {
                     align_type: AlignType::Align,
@@ -477,7 +493,7 @@ fn register_array(map: &mut HashMap<&'static str, EnvSpec>) {
                     postgap: None,
                 }),
                 // MathJax skips letters it does not know (`{left}` is one l column)
-                _ if ctx.parser.compat.is_mathjax() => {}
+                _ if mathjax => {}
                 _ => return Err(ParseError::msg(format!("Unknown column alignment: {}", ca))),
             }
         }

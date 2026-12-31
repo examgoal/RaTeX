@@ -665,11 +665,28 @@ impl<'a> MacroExpander<'a> {
 
     /// Plain-TeX and MathJax-only macros, enabled by [`ratex_types::Compat::MathJax`].
     pub fn load_mathjax_macros(&mut self) {
+        self.lexer.keep_percents_in(&[
+            "\\text",
+            "\\textrm",
+            "\\textnormal",
+            "\\textbf",
+            "\\textit",
+            "\\textsf",
+            "\\texttt",
+            "\\textup",
+            "\\mbox",
+            "\\hbox",
+        ]);
         // (name, argument count, expansion)
         let defs: &[(&str, usize, &str)] = &[
             ("\\matrix", 1, "\\begin{matrix}#1\\end{matrix}"),
             ("\\pmatrix", 1, "\\begin{pmatrix}#1\\end{pmatrix}"),
             ("\\eqalign", 1, "\\begin{aligned}#1\\end{aligned}"),
+            ("\\cases", 1, "\\begin{cases}#1\\end{cases}"),
+            ("\\mspace", 1, "\\mskip{#1}"),
+            ("\\textdollar", 0, "\\$"),
+            // a backslash that ends the formula: `\ ` with its space trimmed off
+            ("\\", 0, "\\ "),
             ("\\raise", 0, "\\mathjax@raise"),
             ("\\lower", 0, "\\mathjax@lower"),
             // MathJax's require/HTML extensions: keep the content, drop the rest

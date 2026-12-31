@@ -296,3 +296,93 @@ fn host_text_boxes() {
         list.items
     );
 }
+
+/// What the app's old fallback renderer covered, so nothing needs it.
+#[test]
+fn exam_content_needs_no_fallback() {
+    // each pair draws the same
+    for (latex, same_as) in [
+        (r"\text{Error (%)}", r"\text{Error (\%)}"),
+        (r"\frac{\text{a % b}}{2}", r"\frac{\text{a \% b}}{2}"),
+        (r"\mbox{5% \% 6%}x", r"\mbox{5\% \% 6\%}x"),
+        (
+            r"\cases{a & x>0 \cr b & x<0}",
+            r"\begin{cases}a & x>0 \\ b & x<0\end{cases}",
+        ),
+        (r"a\mspace{3mu}b", r"a\mskip3mu b"),
+        (r"\textdollar x", r"\$x"),
+        // a cut-off delimiter is a dollar sign, a cut-off `\ ` a space
+        (r"y=2$ and x", r"y=2\$ and x"),
+        (r"$x \text{ for $y$}", r"\$x \text{ for $y$}"),
+        ("E \\", r"E \ "),
+        (
+            r"\begin{array} & a & b\end{array}",
+            r"\begin{array}{cc} a & b\end{array}",
+        ),
+        (
+            r"\begin{array}{@{}l@{\quad}r}a & b\end{array}",
+            r"\begin{array}{lr}a & b\end{array}",
+        ),
+        (
+            r"\begin{array}{p{2cm}|>{\rm}c}a & b\end{array}",
+            r"\begin{array}{l|c}a & b\end{array}",
+        ),
+        // no automatic equation numbers, but written ones stay
+        (
+            r"\begin{equation}a=b\end{equation}",
+            r"\begin{equation*}a=b\end{equation*}",
+        ),
+        (
+            r"\begin{align}a&=b\\c&=d\end{align}",
+            r"\begin{align*}a&=b\\c&=d\end{align*}",
+        ),
+    ] {
+        assert_close(mj(latex), mj(same_as), latex);
+    }
+    assert!(mj(r"\begin{align}a&=b\tag{1}\end{align}") > mj(r"\begin{align}a&=b\end{align}") + 1.0);
+    // `%` still starts a comment in math
+    assert_close(mj("a % b"), mj("a"), "a % b");
+
+    let (parse_options, layout_options) = options(Compat::MathJax);
+    let rules = |latex: &str| {
+        let nodes = parse_with_options(latex, &parse_options).unwrap();
+        let list = to_display_list(&layout(&nodes, &layout_options));
+        let lines = |item: &&DisplayItem| matches!(item, DisplayItem::Line { .. });
+        list.items.iter().filter(lines).count()
+    };
+    // a sum written out: the rule sits in the row's second cell
+    assert_eq!(
+        rules(r"\begin{aligned}& 1.10\\& \hline 1.11\end{aligned}"),
+        1
+    );
+    assert_eq!(rules(r"\begin{aligned}& 1.10\\& 1.11\end{aligned}"), 0);
+
+    let (katex, _) = options(Compat::KaTeX);
+    for latex in [
+        "x$",
+        r"\begin{array}{p{2cm}}a\end{array}",
+        r"\cases{a}",
+        "E \\",
+    ] {
+        assert!(parse_with_options(latex, &katex).is_err(), "{latex}");
+    }
+    assert!(
+        width(r"\begin{equation}a=b\end{equation}", Compat::KaTeX)
+            > width(r"\begin{equation*}a=b\end{equation*}", Compat::KaTeX) + 1.0
+    );
+}
+
+#[test]
+fn unbalanced_text_braces_do_not_panic() {
+    let (parse_options, _) = options(Compat::MathJax);
+    for latex in [
+        r"\text{a %",
+        r"\text{a \",
+        r"\text",
+        r"\text{%}}",
+        "\\\u{915}\\text {%}",
+        r"\text{{%}",
+    ] {
+        let _ = parse_with_options(latex, &parse_options);
+    }
+}

@@ -50,6 +50,8 @@ pub struct Lexer<'a> {
     /// `%` defaults to catcode 14 (comment), `~` to catcode 13 (active).
     /// The MacroExpander may change catcodes (e.g., `\makeatletter` sets `@` to 13).
     catcodes: Vec<(char, u8)>,
+    /// Byte offsets of `%` signs that are text, not comments (sorted).
+    literal_percents: Vec<usize>,
 }
 
 impl<'a> Lexer<'a> {
@@ -59,6 +61,57 @@ impl<'a> Lexer<'a> {
             bytes: input.as_bytes(),
             pos: 0,
             catcodes: vec![('%', 14), ('~', 13)],
+            literal_percents: Vec::new(),
+        }
+    }
+
+    /// Lex every `%` inside the braces of `commands` as `\%`, as MathJax reads
+    /// `\text{Error (%)}`: it takes the argument's source before looking for
+    /// comments.
+    pub fn keep_percents_in(&mut self, commands: &[&str]) {
+        let bytes = self.bytes;
+        let mut pos = 0;
+        while let Some(found) = self.input[pos..].find('\\') {
+            let start = pos + found;
+            let mut end = start + 1;
+            while end < bytes.len() && bytes[end].is_ascii_alphabetic() {
+                end += 1;
+            }
+            // step over a control symbol, `\\` and `\%` included
+            pos = if end == start + 1 {
+                end + self.input[end..].chars().next().map_or(0, char::len_utf8)
+            } else {
+                end
+            };
+            if !commands.contains(&&self.input[start..end]) {
+                continue;
+            }
+            while end < bytes.len() && Self::is_whitespace(bytes[end]) {
+                end += 1;
+            }
+            if bytes.get(end) != Some(&b'{') {
+                continue;
+            }
+            let (mut depth, mut percents) = (0usize, Vec::new());
+            while end < bytes.len() {
+                match bytes[end] {
+                    b'\\' => end += 1,
+                    b'{' => depth += 1,
+                    b'}' => depth -= 1,
+                    b'%' => percents.push(end),
+                    _ => {}
+                }
+                end += 1;
+                if depth == 0 {
+                    self.literal_percents.append(&mut percents);
+                    pos = end;
+                    break;
+                }
+            }
+            // unbalanced: nothing after this point can close either
+            if depth != 0 {
+                break;
+            }
         }
     }
 
@@ -181,6 +234,10 @@ impl<'a> Lexer<'a> {
             }
 
             // Comment character (catcode 14, default `%`)
+            if self.catcode(ch) == 14 && self.literal_percents.binary_search(&start).is_ok() {
+                self.advance_char();
+                return TokenSpan::new("\\%", start, self.pos);
+            }
             if self.catcode(ch) == 14 {
                 self.advance_char();
                 // Skip to end of line

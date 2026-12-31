@@ -23,6 +23,13 @@ Parser:
   matrices), up to 1000 columns;
 - `\mathop` and other arguments take a bare operator
   (`\mathop \smallint \limits_0^T`);
+- plain-TeX `\cases{…}`, and `\mspace` and `\textdollar` in math;
+- other column forms in an `array` preamble are skipped (`@{…}`, `>{…}`), with
+  `p`, `m` and `b` as `l`; the preamble may be missing (`\begin{array} & a & b`);
+- `\hline` may open any cell of a row, in any alignment environment;
+- `%` inside `\text{…}` and the other text commands is a percent sign;
+- a `$` inside a formula is a dollar sign, and a `\` that ends it a space;
+- `equation`, `align`… are not numbered (MathJax's default), `\tag` still is;
 - `\limits` written after the script marker is applied to the base
   (`\int_\limits0^1` is `\int\limits_0^1`);
 - unknown `array` column letters are skipped (`{left}` is one `l` column), and

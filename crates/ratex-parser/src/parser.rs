@@ -656,6 +656,11 @@ impl<'a> Parser<'a> {
             None => return Ok(None),
         };
 
+        // MathJax draws a `$` inside a formula as a dollar sign
+        if self.compat.is_mathjax() && self.mode == Mode::Math && self.fetch_ref()?.text == "$" {
+            return Ok(None);
+        }
+
         let token = self.fetch()?;
         let func = token.text.clone();
         self.consume();

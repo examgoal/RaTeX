@@ -17,6 +17,9 @@ section.
   MathType writes, as `\sqrt[<index>]{<radicand>}`.
 - **MathJax compatibility**, for what MathType writes: `*{20}{c}` array columns,
   `\mathop \smallint \limits`, and `\raise` / `\lower`.
+- **MathJax compatibility**: `\hline` in any cell, `%` in text, `array` with no or
+  with unknown column forms, `\cases{…}`, `\mspace`, `\textdollar`, a stray `$` or
+  final `\`, and no automatic equation numbers.
 - `\mbox` and `\hbox` are measured and drawn with the host's text font, like
   `\text`, when the host sets a text measurer.
 - Added LaTeX2e `\mbox{...}`. In math it uses the normal text font and size, even in

@@ -80,7 +80,22 @@ fn handle_begin_end(
 
         // Parse environment arguments if any
         let mut env_args = Vec::new();
-        for _ in 0..env.num_args {
+        // MathJax takes the `&` of `\begin{array} & a & b` as the missing preamble
+        let no_preamble =
+            ctx.parser.compat.is_mathjax() && matches!(env_name.as_str(), "array" | "darray") && {
+                ctx.parser.gullet.consume_spaces();
+                ctx.parser.gullet.future().text == "&"
+            };
+        if no_preamble {
+            ctx.parser.gullet.pop_token();
+            env_args.push(ParseNode::OrdGroup {
+                mode: ctx.parser.mode,
+                body: Vec::new(),
+                semisimple: None,
+                loc: None,
+            });
+        }
+        for _ in env_args.len()..env.num_args {
             let arg = ctx.parser.parse_argument_group(false, None)?;
             match arg {
                 Some(a) => env_args.push(a),
