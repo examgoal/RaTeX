@@ -37,6 +37,11 @@ fn style_str_to_math_style(style: &StyleStr) -> MathStyle {
     }
 }
 
+mod display;
+pub use display::{
+    layout_display, layout_display_with_fallback_provider, DisplayLayout, EquationTag,
+};
+
 /// Main entry point: lay out a list of ParseNodes into a LayoutBox.
 pub fn layout(nodes: &[ParseNode], options: &PublicLayoutOptions) -> LayoutBox {
     layout_expression(nodes, &LayoutOptions::new(options.clone()), true)
@@ -79,6 +84,49 @@ pub fn layout_with_fallback_metrics(
 ) -> LayoutBox {
     let scoped = LayoutOptions::new(options.clone()).with_fallback_metrics(metrics);
     layout_expression(nodes, &scoped, true)
+}
+
+/// Measure missing symbols on demand with the host's Unicode fallback font.
+///
+/// The callback receives each distinct missing character at most once per layout,
+/// including across TeX size changes and repeated delimiter passes. Return metrics
+/// in base-size em units. A measured symbol uses the existing `CJK-Regular`
+/// Unicode fallback face in the display list, regardless of advance width.
+/// Return `None` to keep the default estimate and font selection. A non-finite
+/// width, height or depth is cached as a miss. Zero-width glyphs are valid.
+///
+/// Bundled glyphs and constructed delimiters take precedence. The provider
+/// runs before borrowing metrics from a size font that won't draw the glyph.
+///
+/// As with [`layout`], call [`crate::validate_layout`] before expanding untrusted
+/// input into a display list.
+pub fn layout_with_fallback_provider(
+    nodes: &[ParseNode],
+    options: &PublicLayoutOptions,
+    measure: impl FnMut(char) -> Option<FallbackGlyphMetrics>,
+) -> LayoutBox {
+    with_provider(options, measure, |scoped| {
+        layout_expression(nodes, scoped, true)
+    })
+}
+
+fn with_provider<T>(
+    options: &PublicLayoutOptions,
+    mut measure: impl FnMut(char) -> Option<FallbackGlyphMetrics>,
+    run: impl FnOnce(&LayoutOptions) -> T,
+) -> T {
+    use std::cell::RefCell;
+
+    let mut cache = HashMap::new();
+    let provider = RefCell::new(|ch| {
+        *cache.entry(ch).or_insert_with(|| {
+            measure(ch)
+                .filter(|m| m.width.is_finite() && m.height.is_finite() && m.depth.is_finite())
+        })
+    });
+    let mut scoped = LayoutOptions::new(options.clone());
+    scoped.provider = Some(&provider);
+    run(&scoped)
 }
 
 /// KaTeX `binLeftCanceller` / `binRightCanceller` (TeXbook p.442–446, Rules 5–6).
@@ -413,20 +461,7 @@ fn layout_node(node: &ParseNode, options: &LayoutOptions) -> LayoutBox {
             let ratio = new_style.size_multiplier() / options.style.size_multiplier();
             let new_opts = options.with_style(new_style);
             let inner = layout_expression(body, &new_opts, true);
-            if (ratio - 1.0).abs() < 0.001 {
-                inner
-            } else {
-                LayoutBox {
-                    width: inner.width * ratio,
-                    height: inner.height * ratio,
-                    depth: inner.depth * ratio,
-                    content: BoxContent::Scaled {
-                        body: Box::new(inner),
-                        child_scale: ratio,
-                    },
-                    color: options.color,
-                }
-            }
+            scaled(inner, ratio, options.color)
         }
 
         ParseNode::Accent {
@@ -683,7 +718,8 @@ fn layout_node(node: &ParseNode, options: &LayoutOptions) -> LayoutBox {
 
         ParseNode::Pmb { body, .. } => layout_pmb(body, options),
 
-        ParseNode::HBox { body, .. } => layout_text(body, options),
+        // Text like `\text{…}`: the host's font when there is a measurer
+        ParseNode::HBox { body, .. } => layout_host_text(body, TextStyle::default(), options),
 
         ParseNode::Enclose {
             label,
@@ -749,6 +785,11 @@ fn missing_glyph_width_em(ch: char) -> f64 {
         0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF => 1.0,
         // Hangul syllables
         0xAC00..=0xD7AF => 1.0,
+        // CJK symbols and punctuation (、。【】「」〜)
+        // (U+302A–302F are combining tone marks, so they keep the default)
+        0x3000..=0x3029 | 0x3030..=0x303F => 1.0,
+        // Enclosed alphanumerics (①②), Number Forms (Ⅰ Ⅱ), reference mark (※)
+        0x2460..=0x24FF | 0x2150..=0x218F | 0x203B => 1.0,
         // Fullwidth ASCII, punctuation, currency
         0xFF01..=0xFF60 | 0xFFE0..=0xFFEE => 1.0,
         // Emoji / pictographs in supplementary planes (e.g. U+1F60A 😊) and related blocks:
@@ -775,6 +816,21 @@ fn missing_glyph_height_em(ch: char, m: &ratex_font::MathConstants) -> f64 {
     } else {
         (m.quad * 0.92).max(m.x_height)
     }
+}
+
+/// Only the measurements are cached. Color and scaling belong to each use.
+fn layout_host_glyph(ch: char, options: &LayoutOptions) -> Option<LayoutBox> {
+    let measured = options.provider?.borrow_mut()(ch)?;
+    Some(LayoutBox {
+        width: measured.width,
+        height: measured.height,
+        depth: measured.depth,
+        content: BoxContent::Glyph {
+            font_id: FontId::CjkRegular,
+            char_code: ch as u32,
+        },
+        color: options.color,
+    })
 }
 
 fn missing_glyph_metrics_fallback(ch: char, options: &LayoutOptions) -> (f64, f64, f64) {
@@ -835,7 +891,12 @@ fn layout_symbol(text: &str, mode: Mode, options: &LayoutOptions) -> LayoutBox {
         let m = get_char_metrics(font_id, metric_cp);
         let (width, height, depth) = match m {
             Some(m) => (math_glyph_advance_em(&m, mode), m.height, m.depth),
-            None => missing_glyph_metrics_fallback(ch, options),
+            None => {
+                if let Some(glyph) = layout_host_glyph(ch, options) {
+                    return glyph;
+                }
+                missing_glyph_metrics_fallback(ch, options)
+            }
         };
         return LayoutBox {
             width,
@@ -856,14 +917,14 @@ fn layout_symbol(text: &str, mode: Mode, options: &LayoutOptions) -> LayoutBox {
         }
     }
 
-    // KaTeX `Main-Regular` has no metrics/cmap for some codepoints (e.g. U+2211) that only exist
-    // in `Size1`/`Size2`. `\@char` yields `textord`, so we still rasterize via the normal lookup
-    // chain (unicode fallback when Main has no glyph). Using `missing_glyph_metrics_fallback`
-    // (0.5em wide) then clips the real fallback outline in PNG/SVG — borrow Size-font TeX metrics
-    // for the box only, without switching `font_id`.
     let (width, height, depth) = if let Some(m) = metrics {
         (math_glyph_advance_em(&m, mode), m.height, m.depth)
+    } else if let Some(glyph) = layout_host_glyph(ch, options) {
+        return glyph;
     } else if mode == Mode::Math {
+        // A textord such as \char"2211 uses the renderer's Unicode fallback.
+        // Without a host measurement, borrow Size metrics to avoid clipping
+        // the outline in PNG/SVG, keeping the original face for rendering.
         let size_font = if options.style.is_display() {
             FontId::Size2Regular
         } else {
@@ -1878,19 +1939,23 @@ fn layout_operatorname(body: &[ParseNode], options: &LayoutOptions) -> LayoutBox
             ParseNode::MathOrd { text, .. } | ParseNode::TextOrd { text, .. } => {
                 let ch = text.chars().next().unwrap_or('?');
                 let char_code = ch as u32;
-                let metrics = get_char_metrics(FontId::MainRegular, char_code);
+                let font_id = FontId::MainRegular;
+                let metrics = get_char_metrics(font_id, char_code);
                 let (width, height, depth) = match metrics {
                     Some(m) => (m.width, m.height, m.depth),
-                    None => (0.5, 0.43, 0.0),
+                    None => {
+                        if let Some(glyph) = layout_host_glyph(ch, options) {
+                            children.push(glyph);
+                            continue;
+                        }
+                        (0.5, 0.43, 0.0)
+                    }
                 };
                 children.push(LayoutBox {
                     width,
                     height,
                     depth,
-                    content: BoxContent::Glyph {
-                        font_id: FontId::MainRegular,
-                        char_code,
-                    },
+                    content: BoxContent::Glyph { font_id, char_code },
                     color: options.color,
                 });
             }
@@ -3066,14 +3131,14 @@ fn make_stretchy_delim(delim: &str, total_height: f64, options: &LayoutOptions) 
     let ch = resolve_symbol_char(delim, Mode::Math);
     let char_code = ch as u32;
 
-    let mut best_font = FontId::MainRegular;
+    let mut best_font = None;
     let mut best_w = 0.4;
     let mut best_h = 0.7;
     let mut best_d = 0.2;
 
     for &font_id in &DELIM_FONT_SEQUENCE {
         if let Some(m) = get_char_metrics(font_id, char_code) {
-            best_font = font_id;
+            best_font = Some(font_id);
             best_w = m.width;
             best_h = m.height;
             best_d = m.depth;
@@ -3088,12 +3153,18 @@ fn make_stretchy_delim(delim: &str, total_height: f64, options: &LayoutOptions) 
         return stacked;
     }
 
+    if best_font.is_none() {
+        if let Some(glyph) = layout_host_glyph(ch, options) {
+            return glyph;
+        }
+    }
+
     LayoutBox {
         width: best_w,
         height: best_h,
         depth: best_d,
         content: BoxContent::Glyph {
-            font_id: best_font,
+            font_id: best_font.unwrap_or(FontId::MainRegular),
             char_code,
         },
         color: options.color,
@@ -3514,6 +3585,15 @@ fn layout_array(
 // ============================================================================
 
 fn layout_sizing(size: u8, body: &[ParseNode], options: &LayoutOptions) -> LayoutBox {
+    let (inner_opts, ratio) = sizing_options(size, options);
+    scaled(
+        layout_expression(body, &inner_opts, true),
+        ratio,
+        options.color,
+    )
+}
+
+fn sizing_options<'a>(size: u8, options: &LayoutOptions<'a>) -> (LayoutOptions<'a>, f64) {
     // KaTeX sizing: size 1-11, maps to multipliers
     let multiplier = match size {
         1 => 0.5,
@@ -3537,8 +3617,10 @@ fn layout_sizing(size: u8, body: &[ParseNode], options: &LayoutOptions) -> Layou
     let inner_opts = options
         .with_style(options.style.text())
         .with_explicit_size_multiplier(multiplier);
-    let inner = layout_expression(body, &inner_opts, true);
-    let ratio = multiplier / current_multiplier;
+    (inner_opts, multiplier / current_multiplier)
+}
+
+fn scaled(inner: LayoutBox, ratio: f64, color: Color) -> LayoutBox {
     if (ratio - 1.0).abs() < 0.001 {
         inner
     } else {
@@ -3550,7 +3632,7 @@ fn layout_sizing(size: u8, body: &[ParseNode], options: &LayoutOptions) -> Layou
                 body: Box::new(inner),
                 child_scale: ratio,
             },
-            color: options.color,
+            color,
         }
     }
 }
@@ -3715,7 +3797,13 @@ fn layout_verb(body: &str, star: bool, options: &LayoutOptions) -> LayoutBox {
             Some(m) => (FontId::TypewriterRegular, m.width, m.height, m.depth),
             None => match get_char_metrics(FontId::MainRegular, code) {
                 Some(m) => (FontId::MainRegular, m.width, m.height, m.depth),
-                None => (FontId::TypewriterRegular, 0.5, metrics.x_height, 0.0),
+                None => {
+                    if let Some(glyph) = layout_host_glyph(ch, options) {
+                        children.push(glyph);
+                        continue;
+                    }
+                    (FontId::TypewriterRegular, 0.5, metrics.x_height, 0.0)
+                }
             },
         };
         children.push(LayoutBox {
@@ -3904,6 +3992,10 @@ fn layout_host_text(body: &[ParseNode], style: TextStyle, options: &LayoutOption
                     host_text_style(style, font.as_deref()),
                     options,
                 ));
+            }
+            ParseNode::HBox { body, .. } => {
+                flush(&mut run, &mut children);
+                children.push(layout_host_text(body, style, options));
             }
             _ => {
                 flush(&mut run, &mut children);
@@ -4407,6 +4499,19 @@ fn layout_with_font(node: &ParseNode, font_id: FontId, options: &LayoutOptions) 
             });
             make_text_runs(children, options.color, options.inter_glyph_kern_em)
         }
+        // A box opened in text inherits the text font. Math boxes start fresh.
+        // The host's own font draws it when there is a text measurer.
+        ParseNode::HBox {
+            mode: Mode::Text,
+            body,
+            ..
+        } if options.text_measurer.is_none() => {
+            let children = body
+                .iter()
+                .map(|node| layout_with_font(node, font_id, options))
+                .collect();
+            make_text_runs(children, options.color, options.inter_glyph_kern_em)
+        }
         ParseNode::SupSub { base, sup, sub, .. } => {
             if let Some(base_node) = base.as_deref() {
                 if should_use_op_limits(base_node, options) {
@@ -4442,9 +4547,17 @@ fn layout_with_font(node: &ParseNode, font_id: FontId, options: &LayoutOptions) 
             }
             let ch = resolve_symbol_char(text, *mode);
             let char_code = ch as u32;
-            let metric_cp = ratex_font::font_and_metric_for_mathematical_alphanumeric(char_code)
-                .map(|(_, m)| m)
-                .unwrap_or(char_code);
+            // Keep mathematical letters paired with their font. The symbol
+            // table already resolved ℝ to 'R', so check the original symbol.
+            let (font_id, metric_cp) = if ch.is_ascii_uppercase()
+                && !text.is_ascii()
+                && select_font(text, ch, *mode, options) == FontId::AmsRegular
+            {
+                (FontId::AmsRegular, char_code)
+            } else {
+                ratex_font::font_and_metric_for_mathematical_alphanumeric(char_code)
+                    .unwrap_or((font_id, char_code))
+            };
             if let Some(m) = get_char_metrics(font_id, metric_cp) {
                 LayoutBox {
                     // Text mode: no italic correction (it's a typographic hint for math sub/sup).
@@ -4660,6 +4773,9 @@ fn layout_link_underline_laid_out(
     options: &LayoutOptions,
     color: Color,
 ) -> LayoutBox {
+    if !body_box.width.is_finite() || body_box.width <= 0.0 {
+        return body_box;
+    }
     let metrics = options.metrics();
     let rule = metrics.default_rule_thickness;
     // Browser text decoration uses the font underline position measured from
@@ -6855,6 +6971,14 @@ mod missing_glyph_width_em_tests {
             "tall placeholder box must not push \\sqrt past KaTeX's small-surd threshold"
         );
         assert!((emoji_h - 0.74).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cjk_punctuation_and_enclosed_numbers_are_one_em() {
+        for ch in ['、', '。', '【', '】', '「', '〜', '①', '⑳', 'Ⅱ', 'ⅳ', '※'] {
+            assert_eq!(missing_glyph_width_em(ch), 1.0, "{ch}");
+        }
+        assert_eq!(missing_glyph_width_em('\u{302A}'), 0.5); // combining tone mark
     }
 
     #[test]

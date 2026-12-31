@@ -1383,6 +1383,11 @@ fn render_line(
     color: &Color,
     dashed: bool,
 ) {
+    // Zero-height rules reserve space in layout but should not paint.
+    if thickness == 0.0 {
+        return;
+    }
+
     let t = thickness.max(1.0);
     let paint = paint_for_color(color);
 
@@ -2064,6 +2069,16 @@ mod glyph_mask_cache_tests {
         let a = render("x^2 + y^2 = z^2");
         let b = render("x^2 + y^2 = z^2");
         assert_eq!(a.data(), b.data());
+    }
+
+    #[test]
+    fn styled_mbox_draws_each_mathematical_letter() {
+        // A mismatched font can still give the glyph a width but draw no ink.
+        for ch in ['𝔸', '𝑥', '𝒜', '𝟷'] {
+            let pixmap = render(&format!(r"\textbf{{\mbox{{{ch}}}}}"));
+            let (left, _, right, _) = ink_bbox(&pixmap);
+            assert!(left < right, "missing glyph for {ch}");
+        }
     }
 
     #[test]

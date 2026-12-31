@@ -577,6 +577,47 @@ mod accents_and_fonts {
             assert!(!body.is_empty());
         }
     }
+
+    #[test]
+    fn mbox_parses_in_math_text_cases_and_subscripts() {
+        use crate::parse_node::{Mode, StyleStr};
+
+        let ast = parse(r"\mbox{otherwise}").unwrap();
+        assert_eq!(ast.len(), 1);
+        assert!(matches!(
+            &ast[0],
+            ParseNode::Styling {
+                mode: Mode::Math,
+                style: StyleStr::Text,
+                body,
+                ..
+            } if matches!(body.as_slice(), [ParseNode::HBox { .. }])
+        ));
+
+        let text = parse(r"\text{\mbox{x}}").unwrap();
+        assert!(matches!(
+            text.as_slice(),
+            [ParseNode::Text { body, .. }]
+                if matches!(body.as_slice(), [ParseNode::HBox { mode: Mode::Text, .. }])
+        ));
+
+        for expr in [
+            r"\begin{cases} x & \mbox{if } x > 0 \\ 0 & \mbox{otherwise} \end{cases}",
+            r"\mbox{if $x^2 > 0$}",
+            r"\text{a \mbox{b} c}",
+            r"\mbox x",
+            r"x_\mbox{max}",
+        ] {
+            let parsed = parse(expr).unwrap_or_else(|e| panic!("{expr}: {e}"));
+            let json = serde_json::to_string(&parsed).unwrap();
+            let roundtrip: Vec<ParseNode> = serde_json::from_str(&json).unwrap();
+            assert_eq!(
+                serde_json::to_value(&roundtrip).unwrap(),
+                serde_json::to_value(&parsed).unwrap(),
+                "JSON round-trip for {expr}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -734,6 +775,33 @@ mod error_handling {
     #[test]
     fn undefined_command() {
         assert!(parse("\\nonexistentcommand").is_err());
+    }
+
+    #[test]
+    fn newcommand_optional_argument_default_is_rejected() {
+        // KaTeX does not support `[n][default]`; the `[` must not become the body.
+        for input in [
+            r"\newcommand{\foo}[1][x]{#1^2}\foo+\foo[y]",
+            r"\newcommand\foo[2] [x]{#1+#2}\foo{y}z",
+            r"\renewcommand{\frac}[1][x]{#1}\frac{y}",
+            r"\providecommand{\foo}[1][]{#1}\foo{y}",
+        ] {
+            let err = parse(input).unwrap_err();
+            assert!(
+                err.message.contains("Optional argument defaults"),
+                "{input}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn newcommand_body_may_start_with_bracket() {
+        let ast = parse(r"\newcommand{\foo}[1]{[#1]}\foo{y}").unwrap();
+        assert_eq!(ast.len(), 3);
+        assert_eq!(ast[1].symbol_text(), Some("y"));
+        let ast = parse(r"\newcommand{\foo}[1]{#1^2}\foo{y}").unwrap();
+        assert_eq!(ast.len(), 1);
+        assert_eq!(ast[0].type_name(), "supsub");
     }
 }
 
@@ -1636,6 +1704,17 @@ mod recursion_limit {
         assert!(parse(&format!(r"\url{{{deep_body}}}")).is_ok());
         assert!(parse(&format!(r"\href{{{deep_body}}}{{x}}")).is_ok());
         assert!(parse(&format!(r"\htmlStyle{{{deep_body}}}{{x}}")).is_ok());
+    }
+
+    #[test]
+    fn nested_mbox_uses_the_shared_depth_budget() {
+        let nested_mbox = |depth| format!("{}x{}", r"\mbox{".repeat(depth), "}".repeat(depth));
+        // Only the outer math-mode box adds a style node to the 31 boxes.
+        let boundary = nested_mbox(31);
+        assert!(parse(&boundary).is_ok());
+        assert_recursion_limit_err(&format!("{{{boundary}}}"));
+        assert_recursion_limit_err(&nested_mbox(32));
+        assert_recursion_limit_err(&nested_mbox(300));
     }
 }
 

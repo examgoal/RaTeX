@@ -196,3 +196,44 @@ fn host_text_runs() {
     assert!(texts[0].1 < 0.8, "{texts:?}");
     assert!((texts[1].1 - 1.0).abs() < 1e-9, "{texts:?}");
 }
+
+/// `\mbox` and `\hbox` use the host's font like `\text`; in a script they
+/// keep the text size.
+#[test]
+fn host_text_boxes() {
+    for command in [r"\mbox", r"\hbox"] {
+        let recorder = Rc::new(Recorder(RefCell::new(Vec::new())));
+        let (parse_options, layout_options) = options(Compat::MathJax);
+        let layout_options = layout_options.with_text_measurer(recorder.clone());
+        let latex = format!(r"{command}{{यदि $x$}} \textbf{{a {command}{{ऊर्जा}}}}");
+        let nodes = parse_with_options(&latex, &parse_options).unwrap();
+        to_display_list(&layout(&nodes, &layout_options));
+        let bold = TextStyle {
+            bold: true,
+            ..TextStyle::default()
+        };
+        assert_eq!(
+            *recorder.0.borrow(),
+            vec![
+                ("यदि ".to_string(), TextStyle::default()),
+                ("a ".to_string(), bold),
+                ("ऊर्जा".to_string(), bold),
+            ],
+            "{command}"
+        );
+    }
+
+    let recorder = Rc::new(Recorder(RefCell::new(Vec::new())));
+    let (parse_options, layout_options) = options(Compat::MathJax);
+    let layout_options = layout_options.with_text_measurer(recorder);
+    let nodes = parse_with_options(r"x_{\mbox{max}}", &parse_options).unwrap();
+    let list = to_display_list(&layout(&nodes, &layout_options));
+    assert!(
+        list.items.iter().any(|item| matches!(
+            item,
+            DisplayItem::Text { text, scale, .. } if text == "max" && (*scale - 1.0).abs() < 1e-9
+        )),
+        "{:?}",
+        list.items
+    );
+}

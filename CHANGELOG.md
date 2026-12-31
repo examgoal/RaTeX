@@ -15,11 +15,25 @@ section.
 
 - **MathJax compatibility**: plain TeX's `\root <index> \of <radicand>`, which
   MathType writes, as `\sqrt[<index>]{<radicand>}`.
+- `\mbox` and `\hbox` are measured and drawn with the host's text font, like
+  `\text`, when the host sets a text measurer.
+- Added LaTeX2e `\mbox{...}`. In math it uses the normal text font and size, even in
+  subscripts and superscripts. In text it keeps the surrounding font and size.
+  Remove any `\newcommand{\mbox}...` workaround to avoid a redefinition error.
+- Rust hosts can use `layout_with_fallback_provider` to measure missing symbols on demand and draw them with their Unicode fallback font.
 
 ### Fixed
 
+- `\hbox` inside styled text now inherits the surrounding text font.
+- Unicode mathematical letters and digits such as `𝔸` and `𝟷` keep their own
+  typefaces inside font commands, preventing missing glyphs in rendered output.
+- Japanese/Chinese punctuation (`、。【】「」〜`), circled numbers (`①`), Roman numerals
+  (`Ⅱ`) and `※` inside math now fall back to the CJK font at 1em width instead of being
+  drawn with `Main-Regular` at 0.5em, which made them overlap the next glyph.
 - A parse tree holding a `prooftree` reads back from its own JSON: `rootAtTop`, left out
   when false, now deserializes as false instead of failing with ``missing field `rootAtTop` ``.
+- Fixed a layout panic when negative spacing reduced the width of a
+  `\href` link below zero.
 
 ## [0.1.16] - 2026-11-16
 
