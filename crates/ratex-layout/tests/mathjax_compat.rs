@@ -340,6 +340,21 @@ fn exam_content_needs_no_fallback() {
         assert_close(mj(latex), mj(same_as), latex);
     }
     assert!(mj(r"\begin{align}a&=b\tag{1}\end{align}") > mj(r"\begin{align}a&=b\end{align}") + 1.0);
+    assert_close(
+        mj(r"\begin{eqnarray}a & = & b \\ c & = & d\end{eqnarray}"),
+        mj(r"\begin{aligned}a & = b \\ c & = d\end{aligned}"),
+        "eqnarray",
+    );
+    assert_close(
+        mj(r"\begin{multline}a+b \\ c\end{multline}"),
+        mj("a+b"),
+        "multline",
+    );
+    assert_close(
+        mj(r"\begin{tabular}{|c|c|}\hline Time & $x_1$ \\ \hline\end{tabular}"),
+        mj(r"\begin{array}{|c|c|}\hline \text{Time} & x_1 \\ \hline\end{array}"),
+        "tabular",
+    );
     // `%` still starts a comment in math
     assert_close(mj("a % b"), mj("a"), "a % b");
 
@@ -360,6 +375,8 @@ fn exam_content_needs_no_fallback() {
     let (katex, _) = options(Compat::KaTeX);
     for latex in [
         "x$",
+        r"\begin{tabular}{c}a\end{tabular}",
+        r"\begin{eqnarray}a\end{eqnarray}",
         r"\begin{array}{p{2cm}}a\end{array}",
         r"\cases{a}",
         "E \\",

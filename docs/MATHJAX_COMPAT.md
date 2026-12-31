@@ -26,6 +26,7 @@ Parser:
 - plain-TeX `\cases{…}`, and `\mspace` and `\textdollar` in math;
 - other column forms in an `array` preamble are skipped (`@{…}`, `>{…}`), with
   `p`, `m` and `b` as `l`; the preamble may be missing (`\begin{array} & a & b`);
+- `eqnarray`, `multline` (every line centered) and `tabular` (text cells);
 - `\hline` may open any cell of a row, in any alignment environment;
 - `%` inside `\text{…}` and the other text commands is a percent sign;
 - a `$` inside a formula is a dollar sign, and a `\` that ends it a space;

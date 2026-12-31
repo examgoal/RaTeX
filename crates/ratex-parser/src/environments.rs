@@ -45,6 +45,7 @@ pub static ENVIRONMENTS: std::sync::LazyLock<HashMap<&'static str, EnvSpec>> =
         register_subarray(&mut map);
         register_cd(&mut map);
         register_prooftree(&mut map);
+        register_mathjax_only(&mut map);
         map
     });
 
@@ -445,59 +446,63 @@ fn expand_repeated_columns(preamble: Vec<ParseNode>) -> ParseResult<Vec<ParseNod
     Ok(out)
 }
 
+/// The columns an `array` preamble declares.
+fn array_columns(preamble: &ParseNode, mathjax: bool) -> ParseResult<Vec<AlignSpec>> {
+    let colalign = match preamble {
+        ParseNode::OrdGroup { body, .. } => body.clone(),
+        other if other.is_symbol_node() => vec![other.clone()],
+        _ => return Err(ParseError::msg("Invalid column alignment for array")),
+    };
+    let colalign = if mathjax {
+        expand_repeated_columns(colalign)?
+    } else {
+        colalign
+    };
+
+    let mut cols = Vec::new();
+    for nde in &colalign {
+        let ca = match nde.symbol_text() {
+            // paragraph columns are left-aligned; their width is skipped below
+            Some("p" | "m" | "b") if mathjax => "l",
+            Some(ca) => ca,
+            // MathJax skips what goes with a column: `@{}`, `>{…}`, `p{2cm}`
+            None if mathjax => continue,
+            None => return Err(ParseError::msg("Expected column alignment character")),
+        };
+        match ca {
+            "l" | "c" | "r" => cols.push(AlignSpec {
+                align_type: AlignType::Align,
+                align: Some(ca.to_string()),
+                pregap: None,
+                postgap: None,
+            }),
+            "|" => cols.push(AlignSpec {
+                align_type: AlignType::Separator,
+                align: Some("|".to_string()),
+                pregap: None,
+                postgap: None,
+            }),
+            ":" => cols.push(AlignSpec {
+                align_type: AlignType::Separator,
+                align: Some(":".to_string()),
+                pregap: None,
+                postgap: None,
+            }),
+            // MathJax skips letters it does not know (`{left}` is one l column)
+            _ if mathjax => {}
+            _ => return Err(ParseError::msg(format!("Unknown column alignment: {}", ca))),
+        }
+    }
+    Ok(cols)
+}
+
 fn register_array(map: &mut HashMap<&'static str, EnvSpec>) {
     fn handle_array(
         ctx: &mut EnvContext,
         args: Vec<ParseNode>,
         _opt_args: Vec<Option<ParseNode>>,
     ) -> ParseResult<ParseNode> {
-        let colalign = match &args[0] {
-            ParseNode::OrdGroup { body, .. } => body.clone(),
-            other if other.is_symbol_node() => vec![other.clone()],
-            _ => return Err(ParseError::msg("Invalid column alignment for array")),
-        };
-        let colalign = if ctx.parser.compat.is_mathjax() {
-            expand_repeated_columns(colalign)?
-        } else {
-            colalign
-        };
-
-        let mathjax = ctx.parser.compat.is_mathjax();
-        let mut cols = Vec::new();
-        for nde in &colalign {
-            let ca = match nde.symbol_text() {
-                // paragraph columns are left-aligned; their width is skipped below
-                Some("p" | "m" | "b") if mathjax => "l",
-                Some(ca) => ca,
-                // MathJax skips what goes with a column: `@{}`, `>{…}`, `p{2cm}`
-                None if mathjax => continue,
-                None => return Err(ParseError::msg("Expected column alignment character")),
-            };
-            match ca {
-                "l" | "c" | "r" => cols.push(AlignSpec {
-                    align_type: AlignType::Align,
-                    align: Some(ca.to_string()),
-                    pregap: None,
-                    postgap: None,
-                }),
-                "|" => cols.push(AlignSpec {
-                    align_type: AlignType::Separator,
-                    align: Some("|".to_string()),
-                    pregap: None,
-                    postgap: None,
-                }),
-                ":" => cols.push(AlignSpec {
-                    align_type: AlignType::Separator,
-                    align: Some(":".to_string()),
-                    pregap: None,
-                    postgap: None,
-                }),
-                // MathJax skips letters it does not know (`{left}` is one l column)
-                _ if mathjax => {}
-                _ => return Err(ParseError::msg(format!("Unknown column alignment: {}", ca))),
-            }
-        }
-
+        let cols = array_columns(&args[0], ctx.parser.compat.is_mathjax())?;
         let max_num_cols = cols.len();
         let config = ArrayConfig {
             cols: Some(cols),
@@ -515,6 +520,121 @@ fn register_array(map: &mut HashMap<&'static str, EnvSpec>) {
                 num_args: 1,
                 num_optional_args: 0,
                 handler: handle_array,
+            },
+        );
+    }
+}
+
+// ── eqnarray / multline / tabular (MathJax mode) ──────────────────────────
+
+/// Environments KaTeX doesn't have, which exam content uses.
+fn register_mathjax_only(map: &mut HashMap<&'static str, EnvSpec>) {
+    fn require_mathjax(ctx: &EnvContext) -> ParseResult<()> {
+        if ctx.parser.compat.is_mathjax() {
+            return Ok(());
+        }
+        let message = format!("No such environment: {}", ctx.env_name);
+        Err(ParseError::msg(message))
+    }
+
+    fn column(align: &str, gap: Option<f64>) -> AlignSpec {
+        AlignSpec {
+            align_type: AlignType::Align,
+            align: Some(align.to_string()),
+            pregap: gap,
+            postgap: gap,
+        }
+    }
+
+    // `a & = & b`, a thick space around the relation as in MathJax
+    fn handle_eqnarray(
+        ctx: &mut EnvContext,
+        _args: Vec<ParseNode>,
+        _opt_args: Vec<Option<ParseNode>>,
+    ) -> ParseResult<ParseNode> {
+        require_mathjax(ctx)?;
+        let gap = Some(5.0 / 36.0);
+        let config = ArrayConfig {
+            cols: Some(vec![column("r", gap), column("c", gap), column("l", gap)]),
+            add_jot: Some(true),
+            ..Default::default()
+        };
+        parse_array(ctx.parser, config, Some(StyleStr::Display))
+    }
+
+    // MathJax sets the first line left and the last right in the page's width.
+    // A formula laid out on its own has none, so every line is centered.
+    fn handle_multline(
+        ctx: &mut EnvContext,
+        _args: Vec<ParseNode>,
+        _opt_args: Vec<Option<ParseNode>>,
+    ) -> ParseResult<ParseNode> {
+        require_mathjax(ctx)?;
+        let config = ArrayConfig {
+            cols: Some(vec![column("c", None)]),
+            add_jot: Some(true),
+            col_separation_type: Some("gather".to_string()),
+            empty_single_row: true,
+            ..Default::default()
+        };
+        parse_array(ctx.parser, config, Some(StyleStr::Display))
+    }
+
+    // An array of text cells (MathJax has none and shows the source)
+    fn handle_tabular(
+        ctx: &mut EnvContext,
+        args: Vec<ParseNode>,
+        _opt_args: Vec<Option<ParseNode>>,
+    ) -> ParseResult<ParseNode> {
+        require_mathjax(ctx)?;
+        let config = ArrayConfig {
+            cols: Some(array_columns(&args[0], true)?),
+            hskip_before_and_after: Some(true),
+            ..Default::default()
+        };
+        let outer_mode = ctx.parser.mode;
+        ctx.parser.switch_mode(Mode::Text);
+        let table = parse_array(ctx.parser, config, Some(StyleStr::Text));
+        ctx.parser.switch_mode(outer_mode);
+        let mut table = table?;
+        if let ParseNode::Array { body, .. } = &mut table {
+            for cell in body.iter_mut().flatten() {
+                let ParseNode::Styling { body: styled, .. } = cell else {
+                    continue;
+                };
+                let Some(ParseNode::OrdGroup { body: text, .. }) = styled.first_mut() else {
+                    continue;
+                };
+                let mut text = std::mem::take(text);
+                while matches!(text.last(), Some(ParseNode::SpacingNode { text, .. }) if text == " ")
+                {
+                    text.pop();
+                }
+                styled[0] = ParseNode::Text {
+                    mode: Mode::Text,
+                    body: text,
+                    font: None,
+                    loc: None,
+                };
+            }
+        }
+        Ok(table)
+    }
+
+    let environments: [(&'static str, usize, EnvHandler); 5] = [
+        ("eqnarray", 0, handle_eqnarray),
+        ("eqnarray*", 0, handle_eqnarray),
+        ("multline", 0, handle_multline),
+        ("multline*", 0, handle_multline),
+        ("tabular", 1, handle_tabular),
+    ];
+    for (name, num_args, handler) in environments {
+        map.insert(
+            name,
+            EnvSpec {
+                num_args,
+                num_optional_args: 0,
+                handler,
             },
         );
     }
