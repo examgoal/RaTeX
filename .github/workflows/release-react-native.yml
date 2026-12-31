@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   publish:
-    runs-on: macos-15   # macOS required for iOS XCFramework build
+    runs-on: macos-26   # macOS required for iOS XCFramework build
 
     steps:
       - name: Checkout

@@ -1,19 +1,31 @@
 name: Release iOS
 
 # Triggered by a version tag, e.g. git tag v0.1.0 && git push origin v0.1.0
+# Run it by hand to build an existing tag again, e.g. when no macOS runner took the job:
+# gh workflow run release-ios.yml -f tag=v0.1.0
 on:
   push:
     tags:
       - 'v[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to build and release
+        required: true
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build-and-release:
-    runs-on: macos-15
+    runs-on: macos-26
     permissions:
       contents: write   # 允许 GITHUB_TOKEN 推送 tag 和创建 Release
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -47,7 +59,6 @@ jobs:
           cd platforms/ios
           zip -r RaTeX.xcframework.zip RaTeX.xcframework
           echo "CHECKSUM=$(swift package compute-checksum RaTeX.xcframework.zip)" >> $GITHUB_ENV
-          echo "TAG=${GITHUB_REF_NAME}" >> $GITHUB_ENV
 
       # Patch Package.swift: replace the local binaryTarget with a remote one.
       # The sed substitution targets the exact block written in Package.swift.
@@ -92,4 +103,5 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.TAG }}
           files: platforms/ios/RaTeX.xcframework.zip

@@ -230,7 +230,7 @@ jobs:
           run_smoke target/debug/ratex-gtk-vala-demo
 
   ios-swift-smoke:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -243,7 +243,7 @@ jobs:
         run: LIBRARY_PATH=$(pwd)/target/release swift run --package-path platforms/ios/tests ratex-smoke
 
   flutter-ios-linkage:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - name: Install iOS Rust toolchain
@@ -280,7 +280,7 @@ jobs:
   # target. The ios-swift-smoke job above only exercises a separate macOS-compatible
   # copy under platforms/ios/tests, so this job is what guards the NSView/AppKit code.
   macos-spm-build:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
