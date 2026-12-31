@@ -23,7 +23,8 @@ let package = Package(
         // In published releases this is replaced with a remote url + checksum target.
         .binaryTarget(
             name: "RaTeXFFI",
-            path: "platforms/ios/RaTeX.xcframework"
+            url: "https://github.com/examgoal/RaTeX/releases/download/v0.1.16-eg.3/RaTeX.xcframework.zip",
+            checksum: "068d44d15c7a9e93804608c059dfd60b6a32e1610610993954802a456df41de4"
         ),
 
         // Swift wrapper: rendering, font loading, UIKit/AppKit/SwiftUI views.
