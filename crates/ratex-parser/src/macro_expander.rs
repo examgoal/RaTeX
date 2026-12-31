@@ -670,6 +670,8 @@ impl<'a> MacroExpander<'a> {
             ("\\matrix", 1, "\\begin{matrix}#1\\end{matrix}"),
             ("\\pmatrix", 1, "\\begin{pmatrix}#1\\end{pmatrix}"),
             ("\\eqalign", 1, "\\begin{aligned}#1\\end{aligned}"),
+            ("\\raise", 0, "\\mathjax@raise"),
+            ("\\lower", 0, "\\mathjax@lower"),
             // MathJax's require/HTML extensions: keep the content, drop the rest
             ("\\require", 1, ""),
             ("\\class", 2, "{#2}"),

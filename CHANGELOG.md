@@ -15,6 +15,8 @@ section.
 
 - **MathJax compatibility**: plain TeX's `\root <index> \of <radicand>`, which
   MathType writes, as `\sqrt[<index>]{<radicand>}`.
+- **MathJax compatibility**, for what MathType writes: `*{20}{c}` array columns,
+  `\mathop \smallint \limits`, and `\raise` / `\lower`.
 - `\mbox` and `\hbox` are measured and drawn with the host's text font, like
   `\text`, when the host sets a text measurer.
 - Added LaTeX2e `\mbox{...}`. In math it uses the normal text font and size, even in

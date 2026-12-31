@@ -17,6 +17,12 @@ against **MathJax 3**, plus host-measured text runs. KaTeX mode is unchanged.
 Parser:
 
 - plain-TeX `\matrix{…\cr…}`, `\pmatrix{…}`, `\eqalign{…}`, `\buildrel X \over Y`;
+- plain-TeX `\raise<size>` and `\lower<size>` shift whatever follows
+  (MathType's slashed fractions);
+- `*{n}{cols}` in an `array` preamble repeats `cols` (`{*{20}{c}}`, MathType's
+  matrices), up to 1000 columns;
+- `\mathop` and other arguments take a bare operator
+  (`\mathop \smallint \limits_0^T`);
 - `\limits` written after the script marker is applied to the base
   (`\int_\limits0^1` is `\int\limits_0^1`);
 - unknown `array` column letters are skipped (`{left}` is one `l` column), and

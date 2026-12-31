@@ -53,6 +53,9 @@ fn mathjax_only_syntax_parses() {
         r"\begin{array}{r}a & b\end{array}",
         r"\require{cancel}\cancel{x}",
         r"\class{x}{y}+\style{color:red}{z}",
+        r"\left[ {\begin{array}{*{20}{c}} a&b\\ c&d \end{array}} \right]",
+        r"\mathop \smallint \limits_0^T f\left( t \right)dt",
+        r"x^{{\raise0.5ex\hbox{$\scriptstyle 1$}\kern-0.1em/\kern-0.15em\lower0.25ex\hbox{$\scriptstyle 2$}}}",
     ] {
         let (parse_options, _) = options(Compat::MathJax);
         assert!(
@@ -64,6 +67,62 @@ fn mathjax_only_syntax_parses() {
     let (katex, _) = options(Compat::KaTeX);
     assert!(parse_with_options(r"\int_\limits0^a x", &katex).is_err());
     assert!(parse_with_options(r"\root 8 \of 5", &katex).is_err());
+    assert!(parse_with_options(r"\begin{array}{*{2}{c}}a&b\end{array}", &katex).is_err());
+    assert!(parse_with_options(r"\mathop\smallint", &katex).is_err());
+    assert!(parse_with_options(r"\raise1ex\hbox{x}", &katex).is_err());
+}
+
+#[test]
+fn repeated_columns_are_written_out() {
+    for (repeated, plain) in [
+        ("*{20}{c}", "cc"),
+        ("*2r", "rr"),
+        ("|*{2}{c|}", "|c|c|"),
+        ("*{1}{*{2}{l}}", "ll"),
+        ("l*{0}{r}c", "lc"),
+    ] {
+        let array = |cols: &str| format!(r"\begin{{array}}{{{cols}}}1&22\\333&4\end{{array}}");
+        assert_close(mj(&array(repeated)), mj(&array(plain)), repeated);
+    }
+    let (parse_options, _) = options(Compat::MathJax);
+    for bad in [
+        "*",
+        "*{2}",
+        "*{x}{c}",
+        "*{999999999}{c}",
+        "*{999}{*{999}{c}}",
+    ] {
+        let latex = format!(r"\begin{{array}}{{{bad}}}1\end{{array}}");
+        assert!(parse_with_options(&latex, &parse_options).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn raise_and_lower_shift_the_next_box() {
+    let (parse_options, layout_options) = options(Compat::MathJax);
+    let size = |latex: &str| {
+        let nodes = parse_with_options(latex, &parse_options).unwrap();
+        let list = to_display_list(&layout(&nodes, &layout_options));
+        (list.width, list.height, list.depth)
+    };
+    let (w, h, _) = size(r"\hbox{x}");
+    for latex in [
+        r"\raise1em\hbox{x}",
+        r"\raise 1em\relax \hbox{x}",
+        r"\lower-1em\hbox{x}",
+    ] {
+        let raised = size(latex);
+        assert_close(raised.0, w, latex);
+        assert_close(raised.1, h + 1.0, latex);
+    }
+    assert_close(size(r"\lower1em\hbox{x}").2, 1.0, "lower");
+    // only the next box moves
+    assert_close(
+        size(r"\raise1em\hbox{x}+y").0,
+        size(r"\hbox{x}+y").0,
+        "width",
+    );
+    assert!(parse_with_options(r"\raise1em", &parse_options).is_err());
 }
 
 #[test]

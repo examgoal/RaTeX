@@ -661,7 +661,10 @@ impl<'a> Parser<'a> {
         self.consume();
 
         if let Some(n) = name {
-            if n != "atom" && !func_data.allowed_in_argument {
+            // MathJax takes a bare operator as an argument: `\mathop \smallint \limits`
+            let bare_operator =
+                self.compat.is_mathjax() && func_data.node_type == "op" && func_data.num_args == 0;
+            if n != "atom" && !func_data.allowed_in_argument && !bare_operator {
                 return Err(ParseError::new(
                     format!("Got function '{}' with no arguments as {}", func, n),
                     Some(&token),

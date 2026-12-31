@@ -402,6 +402,39 @@ pub fn parse_array(
 
 // ── array / darray ───────────────────────────────────────────────────────
 
+/// The most columns a preamble may declare through `*{n}{…}`.
+const MAX_REPEATED_COLUMNS: usize = 1000;
+
+/// LaTeX's `*{n}{cols}`, `cols` repeated `n` times, which MathType writes as
+/// `*{20}{c}` for every matrix.
+fn expand_repeated_columns(preamble: Vec<ParseNode>) -> ParseResult<Vec<ParseNode>> {
+    let mut out = Vec::new();
+    let mut nodes = preamble.into_iter();
+    while let Some(node) = nodes.next() {
+        if node.symbol_text() != Some("*") {
+            out.push(node);
+            continue;
+        }
+        let (Some(count), Some(cols)) = (nodes.next(), nodes.next()) else {
+            return Err(ParseError::msg("Expected {n}{cols} after * in array"));
+        };
+        let count = ParseNode::ord_argument(count)
+            .iter()
+            .map(|digit| digit.symbol_text().unwrap_or("?"))
+            .collect::<String>()
+            .parse::<usize>()
+            .map_err(|_| ParseError::msg("Invalid column count after * in array"))?;
+        let cols = expand_repeated_columns(ParseNode::ord_argument(cols))?;
+        if out.len().saturating_add(count.saturating_mul(cols.len())) > MAX_REPEATED_COLUMNS {
+            return Err(ParseError::msg("Too many columns in array"));
+        }
+        for _ in 0..count {
+            out.extend(cols.iter().cloned());
+        }
+    }
+    Ok(out)
+}
+
 fn register_array(map: &mut HashMap<&'static str, EnvSpec>) {
     fn handle_array(
         ctx: &mut EnvContext,
@@ -412,6 +445,11 @@ fn register_array(map: &mut HashMap<&'static str, EnvSpec>) {
             ParseNode::OrdGroup { body, .. } => body.clone(),
             other if other.is_symbol_node() => vec![other.clone()],
             _ => return Err(ParseError::msg("Invalid column alignment for array")),
+        };
+        let colalign = if ctx.parser.compat.is_mathjax() {
+            expand_repeated_columns(colalign)?
+        } else {
+            colalign
         };
 
         let mut cols = Vec::new();
