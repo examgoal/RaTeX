@@ -665,7 +665,7 @@ impl<'a> MacroExpander<'a> {
 
     /// Plain-TeX and MathJax-only macros, enabled by [`ratex_types::Compat::MathJax`].
     pub fn load_mathjax_macros(&mut self) {
-        self.lexer.keep_percents_in(&[
+        self.lexer.keep_text_literal(&[
             "\\text",
             "\\textrm",
             "\\textnormal",
@@ -682,6 +682,9 @@ impl<'a> MacroExpander<'a> {
             ("\\matrix", 1, "\\begin{matrix}#1\\end{matrix}"),
             ("\\pmatrix", 1, "\\begin{pmatrix}#1\\end{pmatrix}"),
             ("\\eqalign", 1, "\\begin{aligned}#1\\end{aligned}"),
+            ("\\*", 0, "*"),
+            ("\\hfil", 0, "\\hfill"),
+            ("\\hfilll", 0, "\\hfill"),
             ("\\cases", 1, "\\begin{cases}#1\\end{cases}"),
             ("\\mspace", 1, "\\mskip{#1}"),
             ("\\textdollar", 0, "\\$"),
@@ -703,6 +706,38 @@ impl<'a> MacroExpander<'a> {
                 MacroDefinition::Tokens { tokens, num_args },
             );
         }
+
+        // \vbox to<size>{\vss} — an empty strut, in the `⇄` MathType writes. A
+        // \vbox with content is set as a line of text.
+        self.macros.set(
+            "\\vbox".to_string(),
+            MacroDefinition::Function(|me: &mut MacroExpander| -> ParseResult<Vec<Token>> {
+                me.consume_spaces();
+                let mut size = Vec::new();
+                while !matches!(me.future().text.as_str(), "{" | "EOF") {
+                    size.push(me.pop_token());
+                }
+                let content = me.consume_arg(None)?.tokens;
+                let strut = content
+                    .iter()
+                    .all(|t| matches!(t.text.as_str(), " " | "\\vss" | "\\vfil" | "\\vfill"));
+                let to = size.len() > 2 && size[0].text == "t" && size[1].text == "o";
+                let mut out = if strut && to {
+                    let mut out = lex_all("\\rule{0pt}{");
+                    out.extend(size[2..].iter().cloned());
+                    out
+                } else if strut {
+                    lex_all("{")
+                } else {
+                    let mut out = lex_all("\\hbox{");
+                    out.extend(content.into_iter().rev());
+                    out
+                };
+                out.extend(lex_all("}"));
+                out.reverse();
+                Ok(out)
+            }),
+        );
 
         // \buildrel #1\over #2 — plain TeX's relation-with-label-above
         self.macros.set(

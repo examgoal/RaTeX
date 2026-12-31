@@ -28,7 +28,12 @@ Parser:
   `p`, `m` and `b` as `l`; the preamble may be missing (`\begin{array} & a & b`);
 - `eqnarray`, `multline` (every line centered) and `tabular` (text cells);
 - `\hline` may open any cell of a row, in any alignment environment;
-- `%` inside `\text{…}` and the other text commands is a percent sign;
+- `% _ ^ & #` inside `\text{…}` and the other text commands are plain characters
+  (`\text{Mg(OH)_2 (%)}`), except in math there (`$…$`); a math symbol such as
+  `\pi` is drawn;
+- `\vbox to<size>{\vss}` is a strut (MathType's `⇄`);
+- a formula that fails to parse and whose braces don't balance is parsed once more
+  with them balanced (MathJax rejects it);
 - a `$` inside a formula is a dollar sign, and a `\` that ends it a space;
 - `equation`, `align`… are not numbered (MathJax's default), `\tag` still is;
 - `\limits` written after the script marker is applied to the base

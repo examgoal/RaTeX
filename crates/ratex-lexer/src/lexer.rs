@@ -50,8 +50,8 @@ pub struct Lexer<'a> {
     /// `%` defaults to catcode 14 (comment), `~` to catcode 13 (active).
     /// The MacroExpander may change catcodes (e.g., `\makeatletter` sets `@` to 13).
     catcodes: Vec<(char, u8)>,
-    /// Byte offsets of `%` signs that are text, not comments (sorted).
-    literal_percents: Vec<usize>,
+    /// Byte offsets of special characters that are plain text (sorted).
+    literals: Vec<usize>,
 }
 
 impl<'a> Lexer<'a> {
@@ -61,57 +61,75 @@ impl<'a> Lexer<'a> {
             bytes: input.as_bytes(),
             pos: 0,
             catcodes: vec![('%', 14), ('~', 13)],
-            literal_percents: Vec::new(),
+            literals: Vec::new(),
         }
     }
 
-    /// Lex every `%` inside the braces of `commands` as `\%`, as MathJax reads
-    /// `\text{Error (%)}`: it takes the argument's source before looking for
-    /// comments.
-    pub fn keep_percents_in(&mut self, commands: &[&str]) {
+    /// Lex `%`, `_`, `^`, `&` and `#` in the text of `text_commands` as the
+    /// characters themselves, as MathJax does: `\text{Mg(OH)_2 (%)}`. Math inside
+    /// the text (`$…$`, `\(…\)`) and other commands' arguments are left alone.
+    pub fn keep_text_literal(&mut self, text_commands: &[&str]) {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Group {
+            Text,
+            Math,
+            /// `$…$` in text; closed by its delimiter, not a brace
+            Dollar,
+        }
         let bytes = self.bytes;
+        let mut groups = vec![Group::Math];
+        // what a `{` here opens, when that isn't more of the surrounding group
+        let mut argument = None;
         let mut pos = 0;
-        while let Some(found) = self.input[pos..].find('\\') {
-            let start = pos + found;
-            let mut end = start + 1;
-            while end < bytes.len() && bytes[end].is_ascii_alphabetic() {
-                end += 1;
-            }
-            // step over a control symbol, `\\` and `\%` included
-            pos = if end == start + 1 {
-                end + self.input[end..].chars().next().map_or(0, char::len_utf8)
-            } else {
-                end
-            };
-            if !commands.contains(&&self.input[start..end]) {
-                continue;
-            }
-            while end < bytes.len() && Self::is_whitespace(bytes[end]) {
-                end += 1;
-            }
-            if bytes.get(end) != Some(&b'{') {
-                continue;
-            }
-            let (mut depth, mut percents) = (0usize, Vec::new());
-            while end < bytes.len() {
-                match bytes[end] {
-                    b'\\' => end += 1,
-                    b'{' => depth += 1,
-                    b'}' => depth -= 1,
-                    b'%' => percents.push(end),
-                    _ => {}
+        while pos < bytes.len() {
+            let start = pos;
+            let byte = bytes[pos];
+            pos += 1;
+            let group = *groups.last().unwrap_or(&Group::Math);
+            match byte {
+                b'\\' => {
+                    while pos < bytes.len() && bytes[pos].is_ascii_alphabetic() {
+                        pos += 1;
+                    }
+                    if pos == start + 1 {
+                        match bytes.get(pos) {
+                            Some(b'(') if group == Group::Text => groups.push(Group::Dollar),
+                            Some(b')') if group == Group::Dollar => {
+                                groups.pop();
+                            }
+                            _ => {}
+                        }
+                        argument = None;
+                        // `\%`, `\{`…: the character after the backslash is taken
+                        pos += self.input[pos..].chars().next().map_or(0, char::len_utf8);
+                    } else if text_commands.contains(&&self.input[start..pos]) {
+                        argument = Some(Group::Text);
+                    } else {
+                        argument = Some(Group::Math);
+                    }
+                    continue;
                 }
-                end += 1;
-                if depth == 0 {
-                    self.literal_percents.append(&mut percents);
-                    pos = end;
-                    break;
+                b'{' => groups.push(argument.unwrap_or(match group {
+                    Group::Dollar => Group::Math,
+                    group => group,
+                })),
+                b'}' => {
+                    while groups.len() > 1 && groups.pop() == Some(Group::Dollar) {}
+                    // a second argument is like the first: `\frac{a}{b}`
+                    argument = (group == Group::Math).then_some(Group::Math);
+                    continue;
                 }
+                b'$' if group == Group::Text => groups.push(Group::Dollar),
+                b'$' if group == Group::Dollar => {
+                    groups.pop();
+                }
+                b'%' | b'_' | b'^' | b'&' | b'#' if group == Group::Text => {
+                    self.literals.push(start);
+                }
+                _ if Self::is_whitespace(byte) => continue,
+                _ => {}
             }
-            // unbalanced: nothing after this point can close either
-            if depth != 0 {
-                break;
-            }
+            argument = None;
         }
     }
 
@@ -234,9 +252,17 @@ impl<'a> Lexer<'a> {
             }
 
             // Comment character (catcode 14, default `%`)
-            if self.catcode(ch) == 14 && self.literal_percents.binary_search(&start).is_ok() {
+            // A special character that is plain text
+            if !self.literals.is_empty() && self.literals.binary_search(&start).is_ok() {
                 self.advance_char();
-                return TokenSpan::new("\\%", start, self.pos);
+                let text = match ch {
+                    '%' => "\\%",
+                    '_' => "\\_",
+                    '&' => "\\&",
+                    '#' => "\\#",
+                    _ => "\\textasciicircum",
+                };
+                return TokenSpan::new(text, start, self.pos);
             }
             if self.catcode(ch) == 14 {
                 self.advance_char();

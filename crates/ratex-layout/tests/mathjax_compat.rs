@@ -403,3 +403,75 @@ fn unbalanced_text_braces_do_not_panic() {
         let _ = parse_with_options(latex, &parse_options);
     }
 }
+
+#[test]
+fn special_characters_are_literal_in_text() {
+    for (latex, same_as) in [
+        (r"\text{Mg(OH)_2}", r"\text{Mg(OH)\_2}"),
+        (r"\text{POS & COS #1}", r"\text{POS \& COS \#1}"),
+        (r"\textbf{a^b}", r"\textbf{a\textasciicircum b}"),
+        (r"\text{a \textit{b_c} d_e}", r"\text{a \textit{b\_c} d\_e}"),
+        (r"\begin{array}{c}\text{a & b}\end{array}", r"\text{a \& b}"),
+        // math inside the text is still math
+        (
+            r"\text{if $x_1^2$ or \(y_2\)}",
+            r"\text{if }x_1^2\text{ or }y_2",
+        ),
+        (
+            r"\text{a_b $\frac{x_1}{y_2}$ c_d}",
+            r"\text{a\_b }\tfrac{x_1}{y_2}\text{ c\_d}",
+        ),
+        (r"\frac{x_1}{\text{a_b}}", r"\frac{x_1}{\text{a\_b}}"),
+        (r"\mathrm{H_2O}", r"\mathrm{H}_2\mathrm{O}"),
+        // a math symbol in text, instead of rejecting the formula
+        (r"\text{\pi}", r"\pi"),
+        (r"5 \* 6", r"5 * 6"),
+    ] {
+        assert_close(mj(latex), mj(same_as), latex);
+    }
+    let (katex, _) = options(Compat::KaTeX);
+    assert!(parse_with_options(r"\text{a_b}", &katex).is_err());
+}
+
+#[test]
+fn mathtype_equilibrium_arrow_parses() {
+    let arrow = r"\mathbin{\lower.3ex\hbox{$\buildrel\textstyle\rightarrow\over {\smash{\leftarrow}\vphantom{_{\vbox to.5ex{\vss}}}}$}}";
+    assert_close(mj(arrow), mj(r"\rightarrow"), arrow);
+    assert_close(mj(r"\vbox{ab}"), mj(r"\hbox{ab}"), r"\vbox{ab}");
+    assert_close(mj(r"\vbox to 2pt{ \vfill }"), 0.0, "strut");
+}
+
+/// Exam content has formulas with a brace too few or too many.
+#[test]
+fn unbalanced_braces_are_put_back() {
+    for (latex, same_as) in [
+        (r"{{\sec ^{ - 1}}", r"{\sec ^{ - 1}}"),
+        (
+            r"\left( {{{a \over l}} \right)S",
+            r"\left( {{a \over l}} \right)S",
+        ),
+        (r"x^2}", r"x^2"),
+        (
+            r"\begin{matrix}{a & b\end{matrix}",
+            r"\begin{matrix}{a} & b\end{matrix}",
+        ),
+    ] {
+        let (parse_options, _) = options(Compat::MathJax);
+        // the brace may be put back where it doesn't help: then the error stays
+        if parse_with_options(latex, &parse_options).is_ok() {
+            assert_close(mj(latex), mj(same_as), latex);
+        } else {
+            assert!(latex.contains('&'), "{latex}");
+        }
+    }
+    let (parse_options, _) = options(Compat::MathJax);
+    // other errors are still errors
+    for latex in [r"\undefined{x", r"\frac{a", r"\left( x", r"\begin{matrix}a"] {
+        assert!(
+            parse_with_options(latex, &parse_options).is_err(),
+            "{latex}"
+        );
+    }
+    let (katex, _) = options(Compat::KaTeX);
+    assert!(parse_with_options(r"{{\sec x}", &katex).is_err());
+}

@@ -1103,7 +1103,18 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
 
-        if let Some(sym_info) = ratex_font::symbols::get_symbol(&text, font_mode) {
+        let mut mode = self.mode;
+        let mut symbol = ratex_font::symbols::get_symbol(&text, font_mode);
+        // `\text{\pi-bond}`: a math symbol in text, instead of rejecting the formula
+        if symbol.is_none()
+            && mode == Mode::Text
+            && self.compat.is_mathjax()
+            && text.starts_with('\\')
+        {
+            mode = Mode::Math;
+            symbol = ratex_font::symbols::get_symbol(&text, ratex_font::symbols::Mode::Math);
+        }
+        if let Some(sym_info) = symbol {
             let loc = Some(SourceLocation::range(&nucleus.loc, &nucleus.loc));
             let group = sym_info.group;
 
@@ -1118,7 +1129,7 @@ impl<'a> Parser<'a> {
                     _ => unreachable!(),
                 };
                 ParseNode::Atom {
-                    mode: self.mode,
+                    mode,
                     family,
                     text: text.clone(),
                     loc,
@@ -1126,32 +1137,32 @@ impl<'a> Parser<'a> {
             } else {
                 match group {
                     ratex_font::symbols::Group::MathOrd => ParseNode::MathOrd {
-                        mode: self.mode,
+                        mode,
                         text: text.clone(),
                         loc,
                     },
                     ratex_font::symbols::Group::TextOrd => ParseNode::TextOrd {
-                        mode: self.mode,
+                        mode,
                         text: text.clone(),
                         loc,
                     },
                     ratex_font::symbols::Group::OpToken => ParseNode::OpToken {
-                        mode: self.mode,
+                        mode,
                         text: text.clone(),
                         loc,
                     },
                     ratex_font::symbols::Group::AccentToken => ParseNode::AccentToken {
-                        mode: self.mode,
+                        mode,
                         text: text.clone(),
                         loc,
                     },
                     ratex_font::symbols::Group::Spacing => ParseNode::SpacingNode {
-                        mode: self.mode,
+                        mode,
                         text: text.clone(),
                         loc,
                     },
                     _ => ParseNode::MathOrd {
-                        mode: self.mode,
+                        mode,
                         text: text.clone(),
                         loc,
                     },
@@ -1442,7 +1453,88 @@ pub fn parse(input: &str) -> ParseResult<Vec<ParseNode>> {
 
 /// [`parse`] with explicit [`ParseOptions`] (e.g. MathJax compatibility).
 pub fn parse_with_options(input: &str, options: &ParseOptions) -> ParseResult<Vec<ParseNode>> {
-    Parser::with_options(strip_outer_math_delimiters(input), options).parse()
+    let input = strip_outer_math_delimiters(input);
+    let result = Parser::with_options(input, options).parse();
+    if result.is_err() && options.compat.is_mathjax() {
+        // Better a formula with a brace put back than its source
+        if let Some(balanced) = balance_braces(input) {
+            if let Ok(nodes) = Parser::with_options(&balanced, options).parse() {
+                return Ok(nodes);
+            }
+        }
+    }
+    result
+}
+
+/// `input` with the braces it lacks before a `\right`, an `\end` or its end, and
+/// without those that close nothing. None when its braces balance.
+fn balance_braces(input: &str) -> Option<String> {
+    #[derive(PartialEq)]
+    enum Open {
+        Brace,
+        Left,
+        Begin,
+    }
+    let bytes = input.as_bytes();
+    let mut open: Vec<Open> = Vec::new();
+    let mut out = String::with_capacity(input.len() + 4);
+    let mut changed = false;
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let start = pos;
+        pos += input[pos..].chars().next().map_or(1, char::len_utf8);
+        match bytes[start] {
+            b'\\' => {
+                while pos < bytes.len() && bytes[pos].is_ascii_alphabetic() {
+                    pos += 1;
+                }
+                if pos == start + 1 {
+                    pos += input[pos..].chars().next().map_or(0, char::len_utf8);
+                }
+                let closes = match &input[start..pos] {
+                    "\\left" => {
+                        open.push(Open::Left);
+                        None
+                    }
+                    "\\begin" => {
+                        open.push(Open::Begin);
+                        None
+                    }
+                    "\\right" => Some(Open::Left),
+                    "\\end" => Some(Open::Begin),
+                    _ => None,
+                };
+                if let Some(opener) = closes.filter(|opener| open.contains(opener)) {
+                    while open.last() == Some(&Open::Brace) {
+                        open.pop();
+                        out.push('}');
+                        changed = true;
+                    }
+                    if open.last() != Some(&opener) {
+                        return None;
+                    }
+                    open.pop();
+                }
+            }
+            b'{' => open.push(Open::Brace),
+            b'}' if open.last() == Some(&Open::Brace) => {
+                open.pop();
+            }
+            b'}' if open.contains(&Open::Brace) => return None,
+            b'}' => {
+                changed = true;
+                continue;
+            }
+            _ => {}
+        }
+        out.push_str(&input[start..pos]);
+    }
+    while open.last() == Some(&Open::Brace) {
+        open.pop();
+        out.push('}');
+        changed = true;
+    }
+    (changed && open.is_empty()).then_some(out)
 }
 
 #[cfg(test)]
