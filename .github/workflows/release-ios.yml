@@ -1,8 +1,9 @@
 name: Release iOS
 
 # Triggered by a version tag, e.g. git tag v0.1.0 && git push origin v0.1.0
-# Run it by hand to build an existing tag again, e.g. when no macOS runner took the job:
-# gh workflow run release-ios.yml -f tag=v0.1.0
+# Run it by hand to build an existing tag again: gh workflow run release-ios.yml -f tag=v0.1.0
+# The job waits for ExamGOAL's own Mac, registered for one job at a time, because GitHub's macOS
+# runners often don't take it. Never use this label in a workflow that pull requests start.
 on:
   push:
     tags:
@@ -18,7 +19,7 @@ env:
 
 jobs:
   build-and-release:
-    runs-on: macos-26
+    runs-on: [self-hosted, macOS, ratex-release]
     permissions:
       contents: write   # 允许 GITHUB_TOKEN 推送 tag 和创建 Release
 
