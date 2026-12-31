@@ -3,11 +3,11 @@
   <groupId>com.examgoal</groupId>
   <artifactId>ratex-android</artifactId>
   <versioning>
-    <latest>0.1.16-eg.3</latest>
-    <release>0.1.16-eg.3</release>
+    <latest>0.1.16-eg.4</latest>
+    <release>0.1.16-eg.4</release>
     <versions>
-      <version>0.1.16-eg.3</version>
+      <version>0.1.16-eg.4</version>
     </versions>
-    <lastUpdated>20261231171942</lastUpdated>
+    <lastUpdated>20261231181228</lastUpdated>
   </versioning>
 </metadata>
